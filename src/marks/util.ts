@@ -790,14 +790,17 @@ function getBlendResources(device: GPUDevice, ctx: GPUVegaCanvasContext): BlendR
 /**
  * The draw that folds a layer run back into the frame with its blend evaluated.
  *
- * Everything it needs is the two textures, so the queue can build it for any
- * mark without knowing anything about that mark.
+ * Everything it needs is the two textures and the clip of the draw that filled
+ * the layer, so the queue can build it for any mark without knowing anything
+ * about that mark. The clip comes with the draw's own group 0 bind group.
+ * Reading it off the context instead would take a batch's clip from whichever
+ * mark was drawing when it closed.
  */
 export function blendCompositeElement(
   ctx: GPUVegaCanvasContext,
   device: GPUDevice,
   blend: string,
-  clip: ClipRect | undefined,
+  layered: QueueElement,
 ): QueueElement {
   const pipeline = getBlendResources(device, ctx).compositeFor(blend);
   const { resolve, backdrop } = ctx._renderer.blendTargets(device, ctx._sampleCount);
@@ -805,8 +808,9 @@ export function blendCompositeElement(
     pipeline,
     drawCounts: [3],
     vertexBuffers: [],
-    bindGroups: [compositeGroup(device, resolve, backdrop)],
-    clip,
+    // every mark pipeline shares the uniforms layout, so the layered draw's own group 0 fits here as it is
+    bindGroups: [layered.bindGroups[0], compositeGroup(device, resolve, backdrop)],
+    clip: layered.clip,
   };
 }
 

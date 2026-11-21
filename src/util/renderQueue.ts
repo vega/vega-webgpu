@@ -47,8 +47,8 @@ export interface RenderBatchInfo {
   vertexCount?: number;
 }
 
-/** Builds the draw that folds a layer back into the frame. */
-export type Compositor = (blend: string, clip: ClipRect | undefined) => QueueElement;
+/** Builds the draw that folds a layer back into the frame, given the draw that filled it. */
+export type Compositor = (blend: string, layered: QueueElement) => QueueElement;
 
 /**
  * Collects draw calls for one frame and submits them in a single command
@@ -96,7 +96,7 @@ export class RenderQueue {
     if (blend !== undefined && this.compositor) {
       this.offFrame = true;
       this.queue.push({ ...element, pass: 'layer' });
-      this.queue.push(this.compositor(blend, element.clip));
+      this.queue.push(this.compositor(blend, element));
       return;
     }
     if (element.pass) {

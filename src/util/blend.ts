@@ -1,4 +1,5 @@
 import { BLEND_MODES } from '../shaders/blendComposite.js';
+import { LAYER_BLEND } from '../shaders/common.js';
 import { warnOnce } from './warn.js';
 
 /**
@@ -78,9 +79,10 @@ const layerModes = new WeakMap<GPURenderPipeline, string>();
 
 /**
  * The mode to build a pipeline with, given the one it was asked for. A mode the
- * blend state cannot express builds unblended, and `record` then ties the
- * pipeline back to what it stands in for so the queue can lift its draws into a
- * layer. Every pipeline that carries a blend goes through this.
+ * blend state cannot express builds unblended and unclipped, the clip being the
+ * composite's to apply, and `record` then ties the pipeline back to what it
+ * stands in for so the queue can lift its draws into a layer. Every pipeline
+ * that carries a blend goes through this.
  */
 export function buildBlend(
   blend: string,
@@ -89,7 +91,7 @@ export function buildBlend(
   if (!needsBackdrop(blend, opaqueBackdrop)) {
     return { blend, record: () => {} };
   }
-  return { blend: 'normal', record: pipeline => layerModes.set(pipeline, blend) };
+  return { blend: LAYER_BLEND, record: pipeline => layerModes.set(pipeline, blend) };
 }
 
 /** The mode a pipeline's draws are composited with, or undefined for the frame. */

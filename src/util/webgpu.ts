@@ -50,7 +50,7 @@ const PIPELINE_GROUPS = {
   gradient: ['uniforms', 'gradient'],
   texture: ['uniforms', 'texture'],
   mask: ['uniforms', 'mask'],
-  composite: ['composite'],
+  composite: ['uniforms', 'composite'],
 } as const satisfies Record<string, readonly GroupName[]>;
 
 /** Which pipeline layout a shader is built with, by the groups it declares. */
