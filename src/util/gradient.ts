@@ -1,23 +1,37 @@
 import type { GPUVegaCanvasContext } from '../types/context.js';
 import type { SceneGradient } from '../types/scene.js';
 import { getMarkResources } from '../marks/util.js';
-import { uploadBuffer } from './bufferManager.js';
+import { bufferPool, uploadBuffer } from './bufferManager.js';
 import { cssColor } from './color.js';
+import { LruMap } from './lru.js';
 import { bindGroupLayout, linearSampler, viewOf } from './webgpu.js';
 
 /** Texels in a baked gradient stop ramp. */
 const RAMP_SIZE = 256;
 
+/** Gradient params held across frames, which is a few per gradient a chart has. */
+const MAX_GRADIENT_PARAMS = 1024;
+
+/** A gradient's params buffer over one box, and the bind groups made with it, by layout. */
+interface HeldGradient {
+  buffer: GPUBuffer;
+  groups: WeakMap<GPUBindGroupLayout, GPUBindGroup>;
+}
+
 export interface GradientResources {
   device: GPUDevice;
   /** Stop ramps keyed by gradient id (or serialized stops). */
   ramps: Map<string, GPUTexture>;
+  /** Params buffers and their bind groups, by ramp and params. */
+  params: LruMap<string, HeldGradient>;
 }
 
 export function getGradientResources(device: GPUDevice, ctx: GPUVegaCanvasContext): GradientResources {
   return getMarkResources(ctx, '__gradient', device, undefined, () => ({
     device,
     ramps: new Map(),
+    // a draw queued this frame may still read an evicted one, so the pool frees it later
+    params: new LruMap(MAX_GRADIENT_PARAMS, ({ buffer }) => bufferPool(device).hold(buffer)),
   }));
 }
 
@@ -101,28 +115,47 @@ function gradientParams(
   return Float32Array.from([x1, y1, x2, y2, ...bounds, radial ? 2 : 1, r1, r2, 0]);
 }
 
-/** Creates the per-draw gradient bind group (params + ramp + sampler). */
+/**
+ * The gradient bind group for a ramp over one box: its params, its ramp and
+ * the sampler. Held by the ramp and the params, so an item that has not moved
+ * draws with the group it had the frame before, where every gradient draw used
+ * to make a buffer and a bind group, every frame. Held per layout as well,
+ * since a pipeline with a default layout owns its bind group layouts.
+ */
 export function createGradientBindGroup(
   res: GradientResources,
   pipeline: GPURenderPipeline,
   gradient: SceneGradient,
   bounds: [x: number, y: number, w: number, h: number],
 ): GPUBindGroup {
-  // one per gradient draw, so it goes in the frame pool like every other
-  const paramsBuffer = uploadBuffer(
-    res.device,
-    'Gradient Params',
-    gradientParams(gradient, bounds),
-    GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-  );
-
-  return res.device.createBindGroup({
-    label: 'Gradient Bind Group',
-    layout: bindGroupLayout(pipeline, 1),
-    entries: [
-      { binding: 0, resource: linearSampler(res.device) },
-      { binding: 1, resource: viewOf(getStopRamp(res, gradient)) },
-      { binding: 2, resource: { buffer: paramsBuffer } },
-    ],
-  });
+  const values = gradientParams(gradient, bounds);
+  const key = `${rampKey(gradient)}|${values.join(',')}`;
+  let held = res.params.get(key);
+  if (!held) {
+    // held across frames by value, so it cannot come from the frame pool
+    const buffer = uploadBuffer(
+      res.device,
+      'Gradient Params',
+      values,
+      GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      true,
+    );
+    held = { buffer, groups: new WeakMap() };
+    res.params.set(key, held);
+  }
+  const layout = bindGroupLayout(pipeline, 1);
+  let group = held.groups.get(layout);
+  if (!group) {
+    group = res.device.createBindGroup({
+      label: 'Gradient Bind Group',
+      layout,
+      entries: [
+        { binding: 0, resource: linearSampler(res.device) },
+        { binding: 1, resource: viewOf(getStopRamp(res, gradient)) },
+        { binding: 2, resource: { buffer: held.buffer } },
+      ],
+    });
+    held.groups.set(layout, group);
+  }
+  return group;
 }

@@ -1,7 +1,7 @@
 import { Bounds, boundContext, sceneVisit, pathRectangle, type PathSink } from 'vega-scenegraph';
 import geometryForPath, { DASH_FLATNESS } from '../path/geometryForPath.js';
 import geometryForItem, { type ItemTransform } from '../path/geometryForItem.js';
-import { BufferManager, uploadBuffer } from '../util/bufferManager.js';
+import { BufferManager, bufferPool, uploadBuffer } from '../util/bufferManager.js';
 import type { PathGeometry, Point } from '../types/geometry.js';
 import { dashPolyline, prepareDash } from '../util/dash.js';
 import {
@@ -696,7 +696,19 @@ interface MaskResources {
   strokePipeline: GPURenderPipeline;
   /** Paints a colour through a finished mask, one pipeline per blend mode. */
   compositeFor: (blend: string) => GPURenderPipeline;
+  /** The composite's params buffers and bind groups, by colour and box. */
+  params: LruMap<string, HeldMaskParams>;
 }
+
+/** A masked outline's params buffer, and the bind groups made with it, by mask and layout. */
+interface HeldMaskParams {
+  buffer: GPUBuffer;
+  mask: GPUTextureView;
+  groups: WeakMap<GPUBindGroupLayout, GPUBindGroup>;
+}
+
+/** Masked outline composites held across frames. */
+const MAX_MASK_PARAMS = 1024;
 
 function getMaskResources(device: GPUDevice, ctx: GPUVegaCanvasContext): MaskResources {
   return getMarkResources(ctx, '__mask', device, undefined, () => {
@@ -705,7 +717,13 @@ function getMaskResources(device: GPUDevice, ctx: GPUVegaCanvasContext): MaskRes
     // a mark pipeline in all but its shader, so a mode the blend state cannot
     // express paints the mask into a layer and is folded in from there
     const compositeFor = blendPipelines(ctx, device, 'Mask Composite', 'MaskComposite', new VertexBufferManager());
-    return { device, strokePipeline, compositeFor };
+    return {
+      device,
+      strokePipeline,
+      compositeFor,
+      // a draw queued this frame may still read an evicted one, so the pool frees it later
+      params: new LruMap(MAX_MASK_PARAMS, ({ buffer }) => bufferPool(device).hold(buffer)),
+    };
   });
 }
 
@@ -827,30 +845,60 @@ export function enqueueMaskedOutline(
     pass: 'mask',
   });
   const pipeline = res.compositeFor(blend);
-  const rect = segmentExtent(data, reach);
-  const params = uploadBuffer(
-    device,
-    `${target.name} Mask Params`,
-    new Float32Array([color[0], color[1], color[2], color[3], rect[0], rect[1], rect[2], rect[3]]),
-    GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-  );
   ctx._renderQueue.enqueue({
     pipeline,
     drawCounts: [6],
     vertexBuffers: [],
     bindGroups: [
       uniformBindGroup(ctx, device, `${target.name}Composite`, pipeline, target.uniformBuffer),
-      device.createBindGroup({
-        label: `${target.name} Mask Bind Group`,
-        layout: bindGroupLayout(pipeline, 1),
-        entries: [
-          { binding: 0, resource: viewOf(ctx._renderer.maskTexture(device)) },
-          { binding: 1, resource: { buffer: params } },
-        ],
-      }),
+      maskGroup(res, device, ctx, pipeline, color, segmentExtent(data, reach)),
     ],
     clip: ctx._clip,
   });
+}
+
+/**
+ * The group a masked outline is composited through: the mask and its colour
+ * and box. Held by those, and per layout since a pipeline with a default layout
+ * owns its bind group layouts, so an outline that has not moved does not make
+ * a buffer and a bind group every frame.
+ */
+function maskGroup(
+  res: MaskResources,
+  device: GPUDevice,
+  ctx: GPUVegaCanvasContext,
+  pipeline: GPURenderPipeline,
+  color: RGBA,
+  rect: [number, number, number, number],
+): GPUBindGroup {
+  const mask = viewOf(ctx._renderer.maskTexture(device));
+  const values = new Float32Array([color[0], color[1], color[2], color[3], rect[0], rect[1], rect[2], rect[3]]);
+  const key = values.join(',');
+  let held = res.params.get(key);
+  if (!held || held.mask !== mask) {
+    if (held) {
+      // the mask was made again at a new size, and a queued draw may still read the old one
+      bufferPool(device).hold(held.buffer);
+    }
+    // held across frames by value, so it cannot come from the frame pool
+    const buffer = uploadBuffer(device, 'Mask Params', values, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, true);
+    held = { buffer, mask, groups: new WeakMap() };
+    res.params.set(key, held);
+  }
+  const layout = bindGroupLayout(pipeline, 1);
+  let group = held.groups.get(layout);
+  if (!group) {
+    group = device.createBindGroup({
+      label: 'Mask Bind Group',
+      layout,
+      entries: [
+        { binding: 0, resource: mask },
+        { binding: 1, resource: { buffer: held.buffer } },
+      ],
+    });
+    held.groups.set(layout, group);
+  }
+  return group;
 }
 
 /**

@@ -19,7 +19,7 @@ import {
   type Turn,
 } from '../util/textTexture.js';
 import { blendKey } from '../util/blend.js';
-import { linearSampler, textureBindGroup, viewOf } from '../util/webgpu.js';
+import { bindGroupLayout, linearSampler, textureBindGroup, viewOf } from '../util/webgpu.js';
 import {
   drawUniforms,
   blendPipelines,
@@ -336,7 +336,7 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
   const atlasGroups = new Map<string, GPUBindGroup[]>();
   const bindGroups = (pipeline: GPURenderPipeline, texture: GPUTexture): GPUBindGroup[] => [
     uniformBindGroup(ctx, device, drawName, pipeline, uniformBuffer),
-    textureBindGroup(device, 'Text Texture Bind Group', pipeline, linearSampler(device), viewOf(texture)),
+    textureGroup(device, pipeline, texture),
   ];
 
   if (packed.length > 0) {
@@ -367,6 +367,28 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
       clip: ctx._clip,
     });
   }
+}
+
+const textureGroups = new WeakMap<GPUTexture, WeakMap<GPUBindGroupLayout, GPUBindGroup>>();
+
+/**
+ * The group 1 bind group a label texture is sampled through, made once per
+ * texture and pipeline layout. The atlas outlives the frame, so its groups do
+ * too, and an oversized label's go with its texture.
+ */
+function textureGroup(device: GPUDevice, pipeline: GPURenderPipeline, texture: GPUTexture): GPUBindGroup {
+  let byLayout = textureGroups.get(texture);
+  if (!byLayout) {
+    byLayout = new WeakMap();
+    textureGroups.set(texture, byLayout);
+  }
+  const layout = bindGroupLayout(pipeline, 1);
+  let group = byLayout.get(layout);
+  if (!group) {
+    group = textureBindGroup(device, 'Text Texture Bind Group', pipeline, linearSampler(device), viewOf(texture));
+    byLayout.set(layout, group);
+  }
+  return group;
 }
 
 export default { draw } satisfies MarkModule;
