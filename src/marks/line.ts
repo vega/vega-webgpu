@@ -37,6 +37,18 @@ interface LineResources {
   outline: OutlinePipelines;
   /** basis and bezier share this layout and differ only in the shader. */
   spanVertexManager: VertexBufferManager;
+  /** Each curve's instances, by the list of points they were built from. */
+  curves: WeakMap<SceneLinePoint[], HeldCurve>;
+}
+
+/** A curve's instances and the stubs its round caps are drawn on, with what they were built from. */
+interface HeldCurve {
+  kind: CurveKind;
+  style: string;
+  /** x, y and defined of every point. */
+  points: Float64Array;
+  rows: Float32Array;
+  stubs: Point[][];
 }
 
 /**
@@ -61,6 +73,7 @@ function getResources(device: GPUDevice, ctx: GPUVegaCanvasContext, vb: Bounds):
     );
     return {
       spanVertexManager,
+      curves: new WeakMap(),
       device,
       bufferManager,
       outline,
@@ -402,8 +415,7 @@ function drawCurve(
   if (!first.stroke || (first.strokeWidth ?? 1) <= 0) {
     return;
   }
-  const stubs = new CapStubs();
-  const rows = CURVES[kind].instances(points, stubs);
+  const { rows, stubs } = curveInstances(res, points, kind);
   if (rows.length === 0) {
     return;
   }
@@ -429,7 +441,7 @@ function drawCurve(
 
   if (first.strokeCap === 'round') {
     const caps = segmentInstances(
-      stubs.done(),
+      stubs,
       Color.from(first.stroke, first.opacity, first.strokeOpacity),
       first.strokeWidth ?? 1,
       { ...strokeEnds(first), caps: [BUTT_END, ROUND_END] },
@@ -438,6 +450,58 @@ function drawCurve(
       queueSegments(device, ctx, res, caps, blend);
     }
   }
+}
+
+/**
+ * A curve's instances, built again only when a point or what the instances
+ * read off the first one has changed. Every other mark keeps its geometry
+ * between frames, and a chart that redraws on hover or pan re-ran d3's
+ * generator and repacked every span here.
+ *
+ * vega updates the points in place, so they are compared by value rather than
+ * by the list they arrive in.
+ */
+function curveInstances(res: LineResources, points: SceneLinePoint[], kind: CurveKind): HeldCurve {
+  const first = points[0];
+  const style = `${first.interpolate}|${first.orient}|${first.tension}|${first.stroke}|${first.opacity}|${first.strokeOpacity}|${first.strokeWidth}`;
+  const held = res.curves.get(points);
+  if (held && held.kind === kind && held.style === style && samePoints(held.points, points)) {
+    return held;
+  }
+  const stubs = new CapStubs();
+  const rows = CURVES[kind].instances(points, stubs);
+  // a lone batch chunk that is already a Float32Array goes up without a copy
+  const built = { kind, style, points: pointsOf(points), rows: Float32Array.from(rows), stubs: stubs.done() };
+  res.curves.set(points, built);
+  return built;
+}
+
+function pointsOf(points: SceneLinePoint[]): Float64Array {
+  const out = new Float64Array(points.length * 3);
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
+    out[i * 3] = p.x || 0;
+    out[i * 3 + 1] = p.y || 0;
+    out[i * 3 + 2] = p.defined === false ? 0 : 1;
+  }
+  return out;
+}
+
+function samePoints(held: Float64Array, points: SceneLinePoint[]): boolean {
+  if (held.length !== points.length * 3) {
+    return false;
+  }
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
+    if (
+      held[i * 3] !== (p.x || 0) ||
+      held[i * 3 + 1] !== (p.y || 0) ||
+      held[i * 3 + 2] !== (p.defined === false ? 0 : 1)
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene, vb: Bounds): void {
