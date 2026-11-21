@@ -49,18 +49,29 @@ test('buffers are not leaked across renders and renderer swaps', async ({ page }
     };
 
     const snap = () => ({ ...counts });
+    /** What ten renders of the unchanged scene create and destroy. */
     const render10 = async () => {
+      const from = snap();
       const r = view._renderer;
       const scene = (view as unknown as { scenegraph: () => { root: unknown } }).scenegraph().root;
       for (let i = 0; i < 10; i++) {
         (r.render as (s: unknown) => unknown).call(r, scene);
         await (r._renderPromise as Promise<void>);
       }
+      const to = snap();
+      return {
+        buffers: to.buffers - from.buffers,
+        mb: +((to.bufferBytes - from.bufferBytes) / 1e6).toFixed(1),
+        destroyed: to.destroyed - from.destroyed,
+        bindGroups: to.bindGroups - from.bindGroups,
+      };
     };
 
-    const start = snap();
-    await render10();
-    const afterFirst = snap();
+    // The first ten fill the pool, which hands a buffer back two frames on, and
+    // the next ten are what a chart redrawing on hover costs from then on.
+    const firstBefore = await render10();
+    const settledBefore = await render10();
+    const beforeSwap = snap();
 
     view.renderer('canvas');
     await view.runAsync();
@@ -69,38 +80,32 @@ test('buffers are not leaked across renders and renderer swaps', async ({ page }
     await view.runAsync();
     const afterSwap = snap();
 
-    await render10();
-    const afterSecond = snap();
+    const firstAfter = await render10();
+    const settledAfter = await render10();
 
     return {
-      per10RendersBefore: {
-        buffers: afterFirst.buffers - start.buffers,
-        mb: +((afterFirst.bufferBytes - start.bufferBytes) / 1e6).toFixed(1),
-        destroyed: afterFirst.destroyed - start.destroyed,
-        bindGroups: afterFirst.bindGroups - start.bindGroups,
-      },
+      firstBefore,
+      settledBefore,
       swap: {
-        devicesRequested: afterSwap.devices - afterFirst.devices,
-        buffers: afterSwap.buffers - afterFirst.buffers,
+        devicesRequested: afterSwap.devices - beforeSwap.devices,
+        buffers: afterSwap.buffers - beforeSwap.buffers,
       },
-      per10RendersAfter: {
-        buffers: afterSecond.buffers - afterSwap.buffers,
-        mb: +((afterSecond.bufferBytes - afterSwap.bufferBytes) / 1e6).toFixed(1),
-        destroyed: afterSecond.destroyed - afterSwap.destroyed,
-        bindGroups: afterSecond.bindGroups - afterSwap.bindGroups,
-      },
-      totalDevices: afterSecond.devices,
+      firstAfter,
+      settledAfter,
+      totalDevices: snap().devices,
     };
   });
   console.log(JSON.stringify(out, null, 1));
-  // Buffers are still made per draw, they just have to be given back. Without
-  // that a hovered chart climbed into the gigabytes.
-  const before = out.per10RendersBefore;
-  const after = out.per10RendersAfter;
-  expect(before.destroyed / Math.max(before.buffers, 1), 'buffers made before a swap are released').toBeGreaterThan(
-    0.8,
-  );
-  expect(after.destroyed / Math.max(after.buffers, 1), 'buffers made after a swap are released').toBeGreaterThan(0.8);
+  // A buffer goes back into the pool and the next frame writes into it, so a
+  // frame that draws what the last one drew creates nothing, and nothing can
+  // pile up. Without the frame pool a hovered chart climbed into the gigabytes.
+  for (const [when, settled] of [
+    ['before a swap', out.settledBefore],
+    ['after a swap', out.settledAfter],
+  ] as const) {
+    expect(settled.buffers, `ten settled renders ${when} create buffers`).toBeLessThanOrEqual(10);
+    expect(settled.buffers - settled.destroyed, `buffers pile up ${when}`).toBeLessThanOrEqual(10);
+  }
   expect(out.swap.buffers, 'the swap itself redraws').toBeGreaterThan(0);
   expect(out.totalDevices, 'and it reuses the device rather than asking for another').toBeLessThanOrEqual(2);
 });
@@ -108,6 +113,7 @@ test('buffers are not leaked across renders and renderer swaps', async ({ page }
 /**
  * What a frame creates while the view pans, which is the case a chart spends
  * its time in: the marks move and nothing is added. A frame is one submit.
+ * The buffers are the same sizes frame to frame and come out of the pool.
  */
 test('a pan reports what each frame creates', async ({ page }) => {
   test.setTimeout(180_000);
@@ -165,4 +171,5 @@ test('a pan reports what each frame creates', async ({ page }) => {
   };
   console.log('PAN ' + JSON.stringify(out));
   expect(frames, 'the drag redraws').toBeGreaterThan(5);
+  expect(out.buffersPerFrame, 'buffers a frame while panning').toBeLessThan(2);
 });
