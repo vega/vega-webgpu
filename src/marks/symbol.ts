@@ -11,6 +11,7 @@ import { Color } from '../util/color.js';
 import { hasSdf } from '../shaders/symbolSdf.js';
 import { VertexBufferManager } from '../util/vertexManager.js';
 import {
+  drawUniforms,
   outlinePipelines,
   type OutlinePipelines,
   dashPatternOf,
@@ -130,21 +131,13 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
   }
 
   const res = getResources(device, ctx, vb);
-  const uniformBuffer = res.bufferManager.createUniformBuffer();
+  const uniformBuffer = drawUniforms(ctx, device);
 
-  let circleBindGroup: { group: GPUBindGroup; pipeline: GPURenderPipeline } | null = null;
   // Built for the first dashed or gradient symbol, and kept for the rest.
   let outline: DrawTarget | null = null;
   let gradient: DrawTarget | null = null;
   const outlineTarget = () =>
-    (outline ??= targetOf(
-      ctx,
-      device,
-      res.outline.name,
-      res.outline,
-      res.bufferManager,
-      res.bufferManager.sharedUniformBuffer(),
-    ));
+    (outline ??= targetOf(ctx, device, res.outline.name, res.outline, res.bufferManager, uniformBuffer));
   const gradientTarget = () =>
     (gradient ??= targetOf(
       ctx,
@@ -152,27 +145,19 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
       `${drawName}Fill`,
       { pipelineFor: res.solidPipelineFor, gradientPipelineFor: res.gradientPipelineFor },
       res.bufferManager,
-      res.bufferManager.sharedUniformBuffer(),
+      uniformBuffer,
     ));
 
   const run = new DrawRun<SceneSymbolExt>(ctx._opaqueBackdrop, (symbols, runBlend) => {
     const shape = symbolShape(symbols[0]);
     if (shape === 'circle') {
       const circlePipeline = res.circlePipelineFor(runBlend);
-      // A bind group belongs to the layout it was made from, so a mark whose
-      // items carry different blends cannot hold one across the change.
-      if (circleBindGroup === null || circleBindGroup.pipeline !== circlePipeline) {
-        circleBindGroup = {
-          group: uniformBindGroup(ctx, device, drawName, circlePipeline, uniformBuffer),
-          pipeline: circlePipeline,
-        };
-      }
       const instanceBuffer = res.bufferManager.createInstanceBuffer(quadInstances(symbols, true));
       ctx._renderQueue.enqueue({
         pipeline: circlePipeline,
         drawCounts: [6, symbols.length],
         vertexBuffers: [res.quadGeometry, instanceBuffer],
-        bindGroups: [circleBindGroup.group],
+        bindGroups: [uniformBindGroup(ctx, device, drawName, circlePipeline, uniformBuffer)],
         clip: ctx._clip,
       });
     } else if (hasSdf(shape)) {

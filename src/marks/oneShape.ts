@@ -6,6 +6,7 @@ import { DASH_FLATNESS } from '../path/geometryForPath.js';
 import geometryForItem from '../path/geometryForItem.js';
 import { blendKey } from '../util/blend.js';
 import {
+  drawUniforms,
   dashPatternOf,
   enqueueMaskedOutline,
   enqueueOutline,
@@ -66,7 +67,7 @@ export function oneShapeMark({ type, name, shapeOf, maskOutline }: OneShapeMark)
     const geometry = geometryForItem(ctx, { ...item, stroke: undefined }, shapeGeom, true);
     const fillData = heldVertexData(geometry.fillTriangles, geometry.fillCount, fill.colour);
 
-    const uniformBuffer = res.bufferManager.createUniformBuffer();
+    const uniformBuffer = drawUniforms(ctx, device);
     const fillTarget = targetOf(ctx, device, name, res, res.bufferManager, uniformBuffer);
 
     if (fillData.length > 0) {

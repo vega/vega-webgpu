@@ -10,6 +10,7 @@ import { Color, type RGBA } from '../util/color.js';
 import { DrawRun } from '../util/drawRun.js';
 import { joinChunks } from '../util/geometryBatch.js';
 import {
+  drawUniforms,
   SEGMENT_STRIDE,
   segmentCount,
   segmentInstances,
@@ -94,7 +95,7 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
 
   const res = getResources(device, ctx, vb);
 
-  const uniformBuffer = res.bufferManager.createUniformBuffer();
+  const uniformBuffer = drawUniforms(ctx, device);
   const useCache = ctx._renderer.wgOptions.cacheShapes ?? true;
   const fillTarget = targetOf(ctx, device, drawName, res, res.bufferManager, uniformBuffer);
 

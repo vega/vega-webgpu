@@ -20,7 +20,14 @@ import {
 } from '../util/textTexture.js';
 import { blendKey } from '../util/blend.js';
 import { linearSampler, textureBindGroup, viewOf } from '../util/webgpu.js';
-import { blendPipelines, getMarkResources, markItems, type MarkModule, uniformBindGroup } from './util.js';
+import {
+  drawUniforms,
+  blendPipelines,
+  getMarkResources,
+  markItems,
+  type MarkModule,
+  uniformBindGroup,
+} from './util.js';
 import { DrawRun } from '../util/drawRun.js';
 
 const drawName = 'Text';
@@ -323,7 +330,7 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
     packed[i + 7] /= size;
   }
 
-  const uniformBuffer = res.bufferManager.sharedUniformBuffer();
+  const uniformBuffer = drawUniforms(ctx, device);
   // a pipeline with a default layout owns its bind group layout, so both groups
   // come from the blend variant a draw uses, and the atlas ones are held per blend
   const atlasGroups = new Map<string, GPUBindGroup[]>();

@@ -6,7 +6,14 @@ import { BufferManager } from '../util/bufferManager.js';
 import { VertexBufferManager } from '../util/vertexManager.js';
 import { blendKey } from '../util/blend.js';
 import { imageTexture, textureBindGroup, uploadImage, viewOf } from '../util/webgpu.js';
-import { blendPipelines, getMarkResources, markItems, type MarkModule, uniformBindGroup } from './util.js';
+import {
+  drawUniforms,
+  blendPipelines,
+  getMarkResources,
+  markItems,
+  type MarkModule,
+  uniformBindGroup,
+} from './util.js';
 import type WebGPURenderer from '../WebGPURenderer.js';
 
 const drawName = 'Image';
@@ -224,7 +231,7 @@ function draw(
 
   const res = getResources(device, ctx, vb);
 
-  const uniformBuffer = res.bufferManager.createUniformBuffer();
+  const uniformBuffer = drawUniforms(ctx, device);
 
   for (const item of items) {
     const image = getImage(item, this);

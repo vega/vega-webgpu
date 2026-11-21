@@ -9,6 +9,7 @@ import { VertexBufferManager } from '../util/vertexManager.js';
 import type { Point } from '../types/geometry.js';
 import type { RGBA } from '../util/color.js';
 import {
+  drawUniforms,
   dashPatternOf,
   outlinePipelines,
   type OutlinePipelines,
@@ -109,7 +110,7 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
 
   const res = getResources(device, ctx, vb);
 
-  const uniformBuffer = res.bufferManager.createUniformBuffer();
+  const uniformBuffer = drawUniforms(ctx, device);
   const outlineTarget = targetOf(ctx, device, res.outline.name, res.outline, res.bufferManager, uniformBuffer);
 
   const run = new DrawRun<SceneRule>(ctx._opaqueBackdrop, (rules, blend) => {

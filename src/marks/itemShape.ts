@@ -9,6 +9,7 @@ import { blendKey } from '../util/blend.js';
 import { DrawRun } from '../util/drawRun.js';
 import { joinChunks } from '../util/geometryBatch.js';
 import {
+  drawUniforms,
   cachedGeometryData,
   geometryCache,
   itemKey,
@@ -78,7 +79,7 @@ export function itemShapeMark<T extends SceneItem & FillStyle & StrokeStyle>({
       ...fillResources(ctx, device, vb, name),
       cache: geometryCache(),
     }));
-    const uniformBuffer = res.bufferManager.createUniformBuffer();
+    const uniformBuffer = drawUniforms(ctx, device);
     const fillTarget = targetOf(ctx, device, name, res, res.bufferManager, uniformBuffer);
     const outlineTarget = targetOf(ctx, device, res.outline.name, res.outline, res.bufferManager, uniformBuffer);
 

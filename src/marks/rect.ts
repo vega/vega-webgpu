@@ -7,6 +7,7 @@ import { blendKey } from '../util/blend.js';
 import { Color, isGradient } from '../util/color.js';
 import { VertexBufferManager } from '../util/vertexManager.js';
 import {
+  drawUniforms,
   rectBox,
   outlinePipelines,
   type OutlinePipelines,
@@ -86,7 +87,7 @@ export class BoxPainter {
     device: GPUDevice,
     private readonly res: RectResources,
   ) {
-    const uniformBuffer = res.bufferManager.createUniformBuffer();
+    const uniformBuffer = drawUniforms(ctx, device);
     this.fill = targetOf(ctx, device, res.name, res, res.bufferManager, uniformBuffer);
     this.outline = targetOf(ctx, device, res.outline.name, res.outline, res.bufferManager, uniformBuffer);
     this.run = new DrawRun(ctx._opaqueBackdrop, (boxes, blend) => this.enqueue(boxes, null, blend));
