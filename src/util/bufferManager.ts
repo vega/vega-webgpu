@@ -1,25 +1,44 @@
 /**
- * Buffers a frame's draws create, and resources they replace, released once
+ * Buffers a frame's draws write, and resources they replace, given back once
  * the frame is submitted.
  *
- * A mark mints a buffer per draw and WebGPU frees none of them on its own, so
+ * A mark writes a buffer per draw and WebGPU frees none of them on its own, so
  * a hovered chart was creating hundreds a frame and holding every one, which
- * reached tens of gigabytes. Destroying is safe after submit: an implementation
- * keeps a buffer alive until the commands referencing it have run.
+ * reached tens of gigabytes. A frame that draws what the last one drew wants
+ * the same buffers again, so a buffer goes back into a pool keyed by its size
+ * and its whole usage, and the next draw asking for that pair writes into it
+ * rather than creating one. Keyed on the usage as a whole, because a uniform
+ * buffer handed to a vertex slot invalidates the frame.
+ *
+ * Writing into one again is safe: writeBuffer runs on the queue after the
+ * submit that last read it. Destroying one is safe after submit as well, since
+ * an implementation keeps a buffer alive until the commands using it have run.
  */
 class FrameBuffers {
   private current: { destroy(): void }[] = [];
   private previous: { destroy(): void }[] = [];
+  private taken: GPUBuffer[] = [];
+  private takenBefore: GPUBuffer[] = [];
+  private free = new Map<string, GPUBuffer[]>();
 
   hold<T extends { destroy(): void }>(resource: T): T {
     this.current.push(resource);
     return resource;
   }
 
+  /** A buffer of this size and usage for the frame, from the pool where one is free. */
+  take(device: GPUDevice, label: string, size: number, usage: GPUBufferUsageFlags): GPUBuffer {
+    const buffer = this.free.get(poolKey(size, usage))?.pop() ?? device.createBuffer({ label, size, usage });
+    this.taken.push(buffer);
+    return buffer;
+  }
+
   /**
-   * Frees the frame before last. A capture and an image that finishes loading
-   * both submit again around a frame, so a buffer is only let go once a later
-   * frame has been through as well.
+   * Frees the frame before last, and pools its buffers. A capture and an image
+   * that finishes loading both submit again around a frame, so a buffer only
+   * goes once a later frame has been through as well. A pooled buffer the frame
+   * just submitted did not take is destroyed, so the pool holds about one
+   * frame's worth and a chart that stops drawing something lets it go.
    */
   release(): void {
     for (const resource of this.previous) {
@@ -27,7 +46,28 @@ class FrameBuffers {
     }
     this.previous = this.current;
     this.current = [];
+    for (const unused of this.free.values()) {
+      for (const buffer of unused) {
+        buffer.destroy();
+      }
+    }
+    this.free.clear();
+    for (const buffer of this.takenBefore) {
+      const key = poolKey(buffer.size, buffer.usage);
+      const stack = this.free.get(key);
+      if (stack) {
+        stack.push(buffer);
+      } else {
+        this.free.set(key, [buffer]);
+      }
+    }
+    this.takenBefore = this.taken;
+    this.taken = [];
   }
+}
+
+function poolKey(size: number, usage: GPUBufferUsageFlags): string {
+  return `${size}|${usage}`;
 }
 
 const pools = new WeakMap<GPUDevice, FrameBuffers>();
@@ -49,7 +89,7 @@ export function bufferPool(device: GPUDevice): FrameBuffers {
  * create then throws "size (32) is too large for the implementation".
  *
  * `lasting` keeps the buffer out of the frame pool, for the few that are held
- * across frames rather than rebuilt.
+ * across frames rather than written again.
  */
 export function uploadBuffer(
   device: GPUDevice,
@@ -59,10 +99,9 @@ export function uploadBuffer(
   lasting = false,
 ): GPUBuffer {
   const size = (data.byteLength + 3) & ~3;
-  const buffer = device.createBuffer({ label, size, usage });
-  if (!lasting) {
-    bufferPool(device).hold(buffer);
-  }
+  const buffer = lasting
+    ? device.createBuffer({ label, size, usage })
+    : bufferPool(device).take(device, label, size, usage);
   const bytes = new Uint8Array(data.buffer as ArrayBuffer, data.byteOffset, data.byteLength);
   // writeBuffer copies whole words, so an unaligned tail needs padding
   let src = bytes;
