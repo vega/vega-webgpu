@@ -106,21 +106,11 @@ An override says "the two renderers legitimately differ here". It is not for a c
 
 ## Skips
 
-A case we know is wrong is skipped with its reason, in `skippedScenes`, and listed here. Two of them. A skip is loud, an inflated budget is silent.
+A case we know is wrong is skipped with its reason, in `skippedScenes`, and listed here. One of them. A skip is loud, an inflated budget is silent.
 
 A skip is still drawn, still recorded and still shown. Its three pngs go to `output/` like any other case and its row is in the gallery, badged with the release it is queued for and carrying a banner that says the numbers below it are not held to anything. The test report gets the same milestone as an annotation, and each skip has an issue. So a skip costs its coverage and nothing else: the difference it names is on screen beside the cases that pass, rather than missing from the run.
 
 `upstream` is the milestone for the one skip that is not ours to fix, where canvas is the side that is wrong and matching it would mean copying the defect.
-
-### `clip-path-erase`, 2.1.0
-
-Five of the Porter Duff operators, `source-in`, `destination-in`, `source-out`, `destination-atop` and `copy`, do something to the frame where the source is absent. Their composite therefore runs on every pixel it is scissored to rather than discarding the ones the mark does not cover, and a clip that is a path is only its bounding box to a scissor rect. canvas erases inside the path and leaves everything outside it alone.
-
-Measured on this fixture, a `destination-in` rect inside a rounded blob: 7.330% of pixels differ, the worst tile is 69.9%, the signed mean is 22.08 and the worst block 180.3. What differs is the corners of the path's box, which canvas keeps and this erases.
-
-The clip is applied by the mark that fills the layer, so the layer alpha already carries the coverage, and having the composite apply it again would square it on every blended mark. Confining an erasing operator properly means moving the clip off the mark and onto the composite for the layer route as a whole, which is a change to how every evaluated blend mode is drawn rather than a patch to this one case. A path clip with no blend on it is exact, and so is an erasing operator inside a box clip, which `blend-operators` covers.
-
-Tracked in [#33](https://github.com/vega/vega-webgpu/issues/33).
 
 ### `gradient-diagonal`, upstream
 
