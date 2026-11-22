@@ -1,0 +1,356 @@
+{
+  "description": "A shape mark fills and strokes each item before it fills the next, the order canvas paints them in, so wherever two items overlap the later fill covers the inner half of the earlier stroke. The top row is one run of that. In the middle row a fill from a ramp, a stroke from a ramp, a stroke with no fill and a fill with no stroke each sit between plain items, which have to carry on in order around them. The bottom row does the same with blends, over a backdrop for them to meet.",
+  "width": 410,
+  "height": 320,
+  "origin": [
+    0,
+    0
+  ],
+  "scene": {
+    "marktype": "group",
+    "name": "root",
+    "role": "frame",
+    "interactive": true,
+    "clip": false,
+    "items": [
+      {
+        "items": [
+          {
+            "marktype": "rect",
+            "role": "mark",
+            "interactive": true,
+            "clip": false,
+            "items": [
+              {
+                "x": 0,
+                "y": 220,
+                "width": 205,
+                "height": 100,
+                "fill": "#f2e6c9"
+              },
+              {
+                "x": 205,
+                "y": 220,
+                "width": 205,
+                "height": 100,
+                "fill": "#cfe3ee"
+              }
+            ]
+          },
+          {
+            "marktype": "shape",
+            "role": "mark",
+            "interactive": true,
+            "clip": false,
+            "items": [
+              {
+                "shape": {
+                  "__shapePath__": "M-34,-28 L34,-28 L34,28 L-34,28 Z"
+                },
+                "x": 50,
+                "y": 50,
+                "fill": "#c6dbef",
+                "stroke": "#2b5d8a",
+                "strokeWidth": 6
+              },
+              {
+                "shape": {
+                  "__shapePath__": "M-34,-28 L34,-28 L34,28 L-34,28 Z"
+                },
+                "x": 94,
+                "y": 64,
+                "fill": "#fdd0a2",
+                "stroke": "#e45756",
+                "strokeWidth": 6
+              },
+              {
+                "shape": {
+                  "__shapePath__": "M-34,-28 L34,-28 L34,28 L-34,28 Z"
+                },
+                "x": 138,
+                "y": 50,
+                "fill": "#c7e9c0",
+                "stroke": "#3f8f3a",
+                "strokeWidth": 6
+              },
+              {
+                "shape": {
+                  "__shapePath__": "M-34,-28 L34,-28 L34,28 L-34,28 Z"
+                },
+                "x": 182,
+                "y": 64,
+                "fill": "#dadaeb",
+                "stroke": "#6a51a3",
+                "strokeWidth": 6
+              },
+              {
+                "shape": {
+                  "__shapePath__": "M-34,-28 L34,-28 L34,28 L-34,28 Z"
+                },
+                "x": 226,
+                "y": 50,
+                "fill": "#fee391",
+                "stroke": "#b8860b",
+                "strokeWidth": 6
+              },
+              {
+                "shape": {
+                  "__shapePath__": "M-34,-28 L34,-28 L34,28 L-34,28 Z"
+                },
+                "x": 270,
+                "y": 64,
+                "fill": "#fcbba1",
+                "stroke": "#a63603",
+                "strokeWidth": 6
+              }
+            ]
+          },
+          {
+            "marktype": "shape",
+            "role": "mark",
+            "interactive": true,
+            "clip": false,
+            "items": [
+              {
+                "shape": {
+                  "__shapePath__": "M-34,-28 L34,-28 L34,28 L-34,28 Z"
+                },
+                "x": 50,
+                "y": 150,
+                "fill": "#c6dbef",
+                "stroke": "#2b5d8a",
+                "strokeWidth": 6
+              },
+              {
+                "shape": {
+                  "__shapePath__": "M-34,-28 L34,-28 L34,28 L-34,28 Z"
+                },
+                "x": 94,
+                "y": 164,
+                "fill": {
+                  "gradient": "linear",
+                  "x1": 0,
+                  "y1": 0,
+                  "x2": 1,
+                  "y2": 0,
+                  "stops": [
+                    {
+                      "offset": 0,
+                      "color": "#4c78a8"
+                    },
+                    {
+                      "offset": 0.5,
+                      "color": "#f58518"
+                    },
+                    {
+                      "offset": 1,
+                      "color": "#54a24b"
+                    }
+                  ]
+                },
+                "stroke": "#e45756",
+                "strokeWidth": 6
+              },
+              {
+                "shape": {
+                  "__shapePath__": "M-34,-28 L34,-28 L34,28 L-34,28 Z"
+                },
+                "x": 138,
+                "y": 150,
+                "fill": "#c7e9c0",
+                "stroke": {
+                  "gradient": "linear",
+                  "x1": 0,
+                  "y1": 0,
+                  "x2": 1,
+                  "y2": 0,
+                  "stops": [
+                    {
+                      "offset": 0,
+                      "color": "#e45756"
+                    },
+                    {
+                      "offset": 0.5,
+                      "color": "#72b7b2"
+                    },
+                    {
+                      "offset": 1,
+                      "color": "#b279a2"
+                    }
+                  ]
+                },
+                "strokeWidth": 6
+              },
+              {
+                "shape": {
+                  "__shapePath__": "M-34,-28 L34,-28 L34,28 L-34,28 Z"
+                },
+                "x": 182,
+                "y": 164,
+                "fill": "#dadaeb",
+                "stroke": "#6a51a3",
+                "strokeWidth": 6,
+                "strokeDash": [
+                  12,
+                  6
+                ]
+              },
+              {
+                "shape": {
+                  "__shapePath__": "M-40,0 L0,-32 L40,0 L0,32 Z"
+                },
+                "x": 226,
+                "y": 150,
+                "stroke": "#111111",
+                "strokeWidth": 5,
+                "strokeJoin": "round"
+              },
+              {
+                "shape": {
+                  "__shapePath__": "M-34,-28 L34,-28 L34,28 L-34,28 Z"
+                },
+                "x": 270,
+                "y": 164,
+                "fill": "#fcbba1",
+                "stroke": "#a63603",
+                "strokeWidth": 6,
+                "fillOpacity": 0.6
+              },
+              {
+                "shape": {
+                  "__shapePath__": "M-40,0 L0,-32 L40,0 L0,32 Z"
+                },
+                "x": 314,
+                "y": 150,
+                "fill": "#9ecae1"
+              },
+              {
+                "shape": {
+                  "__shapePath__": "M-34,-28 L34,-28 L34,28 L-34,28 Z"
+                },
+                "x": 358,
+                "y": 164,
+                "fill": "#fee391",
+                "stroke": "#b8860b",
+                "strokeWidth": 10,
+                "strokeOpacity": 0.5
+              }
+            ]
+          },
+          {
+            "marktype": "shape",
+            "role": "mark",
+            "interactive": true,
+            "clip": false,
+            "items": [
+              {
+                "shape": {
+                  "__shapePath__": "M-34,-28 L34,-28 L34,28 L-34,28 Z"
+                },
+                "x": 50,
+                "y": 262,
+                "fill": "#c6dbef",
+                "stroke": "#2b5d8a",
+                "strokeWidth": 6
+              },
+              {
+                "shape": {
+                  "__shapePath__": "M-34,-28 L34,-28 L34,28 L-34,28 Z"
+                },
+                "x": 94,
+                "y": 276,
+                "fill": "#fdd0a2",
+                "stroke": "#e45756",
+                "strokeWidth": 6,
+                "blend": "multiply"
+              },
+              {
+                "shape": {
+                  "__shapePath__": "M-34,-28 L34,-28 L34,28 L-34,28 Z"
+                },
+                "x": 138,
+                "y": 262,
+                "fill": "#c7e9c0",
+                "stroke": "#3f8f3a",
+                "strokeWidth": 6,
+                "blend": "multiply"
+              },
+              {
+                "shape": {
+                  "__shapePath__": "M-34,-28 L34,-28 L34,28 L-34,28 Z"
+                },
+                "x": 182,
+                "y": 276,
+                "fill": "#dadaeb",
+                "stroke": "#6a51a3",
+                "strokeWidth": 6
+              },
+              {
+                "shape": {
+                  "__shapePath__": "M-34,-28 L34,-28 L34,28 L-34,28 Z"
+                },
+                "x": 226,
+                "y": 262,
+                "fill": "#fee391",
+                "stroke": "#b8860b",
+                "strokeWidth": 6,
+                "blend": "darken"
+              },
+              {
+                "shape": {
+                  "__shapePath__": "M-34,-28 L34,-28 L34,28 L-34,28 Z"
+                },
+                "x": 270,
+                "y": 276,
+                "fill": "#fcbba1",
+                "stroke": "#a63603",
+                "strokeWidth": 6
+              },
+              {
+                "shape": {
+                  "__shapePath__": "M-34,-28 L34,-28 L34,28 L-34,28 Z"
+                },
+                "x": 314,
+                "y": 262,
+                "fill": "#c6dbef",
+                "stroke": {
+                  "gradient": "linear",
+                  "x1": 0,
+                  "y1": 0,
+                  "x2": 1,
+                  "y2": 0,
+                  "stops": [
+                    {
+                      "offset": 0,
+                      "color": "#ffffff"
+                    },
+                    {
+                      "offset": 0.5,
+                      "color": "#f58518"
+                    },
+                    {
+                      "offset": 1,
+                      "color": "#000000"
+                    }
+                  ]
+                },
+                "strokeWidth": 6,
+                "blend": "screen"
+              },
+              {
+                "shape": {
+                  "__shapePath__": "M-34,-28 L34,-28 L34,28 L-34,28 Z"
+                },
+                "x": 358,
+                "y": 276,
+                "fill": "#fdd0a2",
+                "stroke": "#e45756",
+                "strokeWidth": 6
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
