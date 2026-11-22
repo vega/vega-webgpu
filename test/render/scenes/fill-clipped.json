@@ -1,0 +1,118 @@
+{
+  "description": "Fills that reach outside what is drawn. Three shapes whose corners are hundreds of thousands of pixels away: a band through the frame, a triangle with its tip in it, and another with a hole whose tip is in it too. Five stars cut by the sides of the frame, one of them wholly outside it. And inside a clipping group smaller than the frame, two stars, a slanted band from far left to far right, and an area that starts and ends outside the group. A fill only takes a box for the part of it that can be seen, and edges that cannot reach that box are left out or cut to it.",
+  "width": 360,
+  "height": 260,
+  "origin": [0, 0],
+  "scene": {
+    "marktype": "group",
+    "name": "root",
+    "role": "frame",
+    "interactive": true,
+    "clip": false,
+    "items": [
+      {
+        "items": [
+          {
+            "marktype": "path",
+            "role": "mark",
+            "interactive": true,
+            "clip": false,
+            "items": [
+              { "path": "M-1079820,-299862L1080180,300138L1080180,300162L-1079820,-299838Z", "fill": "#c7dcef" },
+              { "path": "M120,196L700120,900196L-699880,900196Z", "fill": "#f2cf5b", "fillOpacity": 0.8 },
+              {
+                "path": "M70,130L-500000,400130L-500000,-399870ZM40,130L-400000,300130L-400000,-299870Z",
+                "fill": "#e45756",
+                "fillOpacity": 0.6
+              }
+            ]
+          },
+          {
+            "marktype": "path",
+            "role": "mark",
+            "interactive": true,
+            "clip": false,
+            "items": [
+              {
+                "path": "M0,-6L7.81,23.78L35.96,11.32L17.55,35.99L44.85,50.24L14.07,51.22L19.96,81.44L0,58L-19.96,81.44L-14.07,51.22L-44.85,50.24L-17.55,35.99L-35.96,11.32L-7.81,23.78Z",
+                "fill": "#4c78a8"
+              },
+              {
+                "path": "M356,20L360.79,46.84L381.71,29.36L368.12,53L395.39,53.05L369.79,62.43L390.64,80L365,70.72L369.68,97.59L356,74L342.32,97.59L347,70.72L321.36,80L342.21,62.43L316.61,53.05L343.88,53L330.29,29.36L351.21,46.84Z",
+                "fill": "#54a24b"
+              },
+              {
+                "path": "M170,-42L174.59,-17.09L195.46,-31.46L181.09,-10.59L206,-6L181.09,-1.41L195.46,19.46L174.59,5.09L170,30L165.41,5.09L144.54,19.46L158.91,-1.41L134,-6L158.91,-10.59L144.54,-31.46L165.41,-17.09Z",
+                "fill": "#b279a2"
+              },
+              {
+                "path": "M250,218L260,244.68L288.11,240L270,262L288.11,284L260,279.32L250,306L240,279.32L211.89,284L230,262L211.89,240L240,244.68Z",
+                "fill": "#9d755d"
+              },
+              {
+                "path": "M-80,170L-72.95,190.29L-51.47,190.73L-68.59,203.71L-62.37,224.27L-80,212L-97.63,224.27L-91.41,203.71L-108.53,190.73L-87.05,190.29Z",
+                "fill": "#000"
+              }
+            ]
+          },
+          {
+            "marktype": "group",
+            "role": "mark",
+            "interactive": true,
+            "clip": false,
+            "items": [
+              {
+                "x": 150,
+                "y": 90,
+                "width": 120,
+                "height": 90,
+                "clip": true,
+                "stroke": "#333",
+                "items": [
+                  {
+                    "marktype": "path",
+                    "role": "mark",
+                    "interactive": true,
+                    "clip": false,
+                    "items": [
+                      {
+                        "path": "M10,-40L17.52,-0.67L48.57,-25.96L29.05,9L69.09,9.58L31.67,23.82L61.96,50L24.14,36.85L30.52,76.38L10,42L-10.52,76.38L-4.14,36.85L-41.96,50L-11.67,23.82L-49.09,9.58L-9.05,9L-28.57,-25.96L2.48,-0.67Z",
+                        "fill": "#f58518"
+                      },
+                      {
+                        "path": "M110,30L127.63,55.73L157.55,64.55L138.53,89.27L139.39,120.45L110,110L80.61,120.45L81.47,89.27L62.45,64.55L92.37,55.73Z",
+                        "fill": "#72b7b2",
+                        "fillOpacity": 0.7
+                      },
+                      { "path": "M-49940,-9955L50060,10045L50060,10053L-49940,-9947Z", "fill": "#222" }
+                    ]
+                  },
+                  {
+                    "marktype": "area",
+                    "role": "mark",
+                    "interactive": true,
+                    "clip": false,
+                    "items": [
+                      {
+                        "x": -40,
+                        "y": 70,
+                        "height": 40,
+                        "fill": "#e45756",
+                        "fillOpacity": 0.5,
+                        "interpolate": "monotone"
+                      },
+                      { "x": 20, "y": 50, "height": 60 },
+                      { "x": 60, "y": 76, "height": 34 },
+                      { "x": 100, "y": 40, "height": 70 },
+                      { "x": 170, "y": 66, "height": 44 }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

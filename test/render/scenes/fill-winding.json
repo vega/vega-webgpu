@@ -1,0 +1,78 @@
+{
+  "description": "Fills whose contours cross, overlap or run against each other, which the nonzero rule fills by their winding and a sum of covered area gets wrong in the pixels where two windings meet. A bowtie, two boxes wound opposite ways sharing an edge between pixels, one box drawn twice, a pentagram, three nested rings, two overlapping boxes wound the same way and two wound against each other, a zigzag crossing itself, and an area whose two lines cross.",
+  "width": 380,
+  "height": 250,
+  "origin": [0, 0],
+  "scene": {
+    "marktype": "group",
+    "name": "root",
+    "role": "frame",
+    "interactive": true,
+    "clip": false,
+    "items": [
+      {
+        "items": [
+          {
+            "marktype": "path",
+            "role": "mark",
+            "interactive": true,
+            "clip": false,
+            "items": [
+              { "x": 20, "y": 20, "path": "M0,0L60,50L60,0L0,50Z", "fill": "#4c78a8" },
+              { "x": 110.5, "y": 20, "path": "M0,0H30.5V50H0ZM30.5,0V50H61V0Z", "fill": "#e45756" },
+              { "x": 200, "y": 20.4, "path": "M0,0L60.6,6L55,50L4,44ZM0,0L60.6,6L55,50L4,44Z", "fill": "#54a24b" },
+              { "x": 290, "y": 20, "path": "M30,0L48,50L0,18L60,18L12,50Z", "fill": "#9d755d" },
+              {
+                "x": 20,
+                "y": 100,
+                "path": "M0,30A30,30 0 1,0 60,30A30,30 0 1,0 0,30ZM10,30A20,20 0 1,1 50,30A20,20 0 1,1 10,30ZM20,30A10,10 0 1,0 40,30A10,10 0 1,0 20,30Z",
+                "fill": "#b279a2"
+              },
+              {
+                "x": 110,
+                "y": 100,
+                "path": "M0,0L40.3,0L40.3,40.3L0,40.3ZM20.6,15.6L60.2,15.6L60.2,55.2L20.6,55.2Z",
+                "fill": "#f58518",
+                "fillOpacity": 0.6
+              },
+              {
+                "x": 200,
+                "y": 100,
+                "path": "M0,0L40.3,0L40.3,40.3L0,40.3ZM20.6,15.6L20.6,55.2L60.2,55.2L60.2,15.6Z",
+                "fill": "#72b7b2",
+                "fillOpacity": 0.6
+              },
+              {
+                "x": 290,
+                "y": 100,
+                "path": "M0,0L60,10L0,20L60,30L0,40L60,50L60,0L0,10L60,20L0,30L60,40L0,50Z",
+                "fill": "#eeca3b"
+              }
+            ]
+          },
+          {
+            "marktype": "area",
+            "role": "mark",
+            "interactive": true,
+            "clip": false,
+            "items": [
+              { "x": 20, "y": 200, "height": -12.422, "fill": "#4c78a8", "fillOpacity": 0.8 },
+              { "x": 47.5, "y": 217.233, "height": -39.178 },
+              { "x": 75, "y": 221.425, "height": -36.285 },
+              { "x": 102.5, "y": 209.402, "height": -5.932 },
+              { "x": 130, "y": 190.265, "height": 28.91 },
+              { "x": 157.5, "y": 178.494, "height": 41.874 },
+              { "x": 185, "y": 182.999, "height": 23.148 },
+              { "x": 212.5, "y": 200.37, "height": -13.096 },
+              { "x": 240, "y": 217.461, "height": -39.429 },
+              { "x": 267.5, "y": 221.338, "height": -35.923 },
+              { "x": 295, "y": 209.067, "height": -5.231 },
+              { "x": 322.5, "y": 189.934, "height": 29.419 },
+              { "x": 350, "y": 178.419, "height": 41.806 }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
