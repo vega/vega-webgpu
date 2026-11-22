@@ -54,6 +54,24 @@ const CURVE_FLATNESS = 4;
 const CURVE_TOLERANCE = 0.1;
 
 /**
+ * The contours a generator draws, traced straight from its path calls where
+ * geometryForPath reads them back out of a path string. `draw` is handed the
+ * sink to draw into, in place of a canvas context.
+ *
+ * Nothing is cached here, since there is no string to key on. The caller holds
+ * what comes back for as long as the item it was traced for has not changed.
+ */
+export function geometryForSink(
+  context: GPUVegaCanvasContext,
+  draw: (sink: ContourSink) => void,
+  scale?: number,
+): PathGeometry {
+  const sink = new ContourSink(scale ?? CURVE_FLATNESS * (context._uniforms.dpi || 1));
+  draw(sink);
+  return { lines: sink.contours().map(contour => simplify(contour, CURVE_TOLERANCE)) };
+}
+
+/**
  * Traces an SVG path string into the contours a fill and an outline are drawn
  * from. Results are cached on the context, keyed by the path string.
  *
