@@ -10,7 +10,7 @@ import { imageShader } from './image.js';
 import { maskCompositeShader } from './maskComposite.js';
 import { rectShader } from './rect.js';
 import { ruleShader } from './rule.js';
-import { slineShader } from './sline.js';
+import { slineCoverShader, slineShader } from './sline.js';
 import { solidFillShader } from './solidFill.js';
 import { symbolShader } from './symbol.js';
 import { symbolSdfShader } from './symbolSdf.js';
@@ -30,6 +30,7 @@ const BUILDERS = {
   Rect: rectShader,
   Rule: ruleShader,
   SLine: slineShader,
+  SLineCover: slineCoverShader,
   SolidFill: solidFillShader,
   Symbol: symbolShader,
   SymbolSdf: symbolSdfShader,
@@ -57,6 +58,7 @@ const SHAPES: Record<keyof typeof BUILDERS, BindingShape> = {
   Rect: 'mark',
   Rule: 'mark',
   SLine: 'mark',
+  SLineCover: 'coverRows',
   SolidFill: 'mark',
   Symbol: 'mark',
   SymbolSdf: 'mark',

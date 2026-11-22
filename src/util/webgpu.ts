@@ -30,9 +30,10 @@ export function preferredColorFormat(): GPUTextureFormat {
  * shader has at group 0, the others are what a shader adds after it, and
  * `composite` is the blend composite's pair of textures, its only group.
  * `coverage` is a page of the fill atlas, and `page` is that page's size,
- * the only group the pass that fills one has.
+ * the only group the pass that fills one has. `covers` is the cover rows of a
+ * mark that paints its fills and its outlines from one buffer.
  */
-export type GroupName = 'uniforms' | 'gradient' | 'texture' | 'mask' | 'composite' | 'coverage' | 'page';
+export type GroupName = 'uniforms' | 'gradient' | 'texture' | 'mask' | 'composite' | 'coverage' | 'page' | 'covers';
 
 /** The groups of each pipeline layout, in group order. */
 const PIPELINE_GROUPS = {
@@ -43,6 +44,7 @@ const PIPELINE_GROUPS = {
   composite: ['composite'],
   cover: ['uniforms', 'coverage'],
   coverGradient: ['uniforms', 'gradient', 'coverage'],
+  coverRows: ['uniforms', 'coverage', 'covers'],
   edges: ['page'],
 } as const satisfies Record<string, readonly GroupName[]>;
 
@@ -80,6 +82,9 @@ function groupEntries(name: GroupName): GPUBindGroupLayoutEntry[] {
       return [loaded(0)];
     case 'page':
       return [uniform(0)];
+    case 'covers':
+      // only the vertex stage looks a row up, and hands it on to the fragment
+      return [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }];
   }
 }
 

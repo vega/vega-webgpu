@@ -1,5 +1,13 @@
-import { KIND_BEVEL, KIND_BUTT, KIND_CAP_MEET, KIND_MITER, KIND_ROUND_CAP, KIND_ROUND_JOIN } from '../util/join.js';
-import { SEGMENT_NORMAL, TO_NDC, fragmentTail, uniformBlock } from './common.js';
+import {
+  KIND_BEVEL,
+  KIND_BUTT,
+  KIND_CAP_MEET,
+  KIND_COVER,
+  KIND_MITER,
+  KIND_ROUND_CAP,
+  KIND_ROUND_JOIN,
+} from '../util/join.js';
+import { SEGMENT_NORMAL, TO_NDC, UNIT_QUAD, fragmentTail, uniformBlock } from './common.js';
 import { GRADIENT_BLOCK } from './gradient.js';
 
 /**
@@ -11,11 +19,25 @@ import { GRADIENT_BLOCK } from './gradient.js';
  * outward bisector of the corner and how far along it the outer corner reaches.
  * Both segments at a vertex get the same bisector and keep opposite sides of
  * it, so their union is the joined outline with no overlap between them.
+ *
+ * With `covers` an instance may also be the cover quad of a fill, the one
+ * shaders/fillCover.ts draws, flagged by the kind of its far end. A mark whose
+ * items are each filled and then stroked puts both in one buffer in paint
+ * order, and one draw then paints a fill, its outline, the next fill and so
+ * on, which is the order canvas paints them in. Two draws an item would do
+ * the same and cost a map of three thousand counties six thousand draws.
+ *
+ * The instance only says which cover it is. The box, the colour and where the
+ * fill atlas holds the coverage are a row of a buffer beside it, so a fill
+ * that changes colour or moves on its page rewrites its row and leaves the
+ * segments alone. That variant draws solid colours into the frame only: the
+ * ramp sits where the page does, and a mask has no fill.
  */
-export const slineShader = (blend: string): string => `
+function segmentShader(blend: string, covers: boolean): string {
+  return `
 ${uniformBlock()}
 
-${GRADIENT_BLOCK}
+${covers ? COVER_ROWS : GRADIENT_BLOCK}
 
 ${TO_NDC}
 
@@ -33,7 +55,7 @@ struct VertexInput {
 
 struct VertexOutput {
     @builtin(position) pos: vec4<f32>,
-    @location(0) fill: vec4<f32>,
+    @location(0) ${covers ? '@interpolate(flat) ' : ''}fill: vec4<f32>,
     // segment ends and half width in device pixels, for analytic coverage
     @location(1) a_dev: vec2<f32>,
     @location(2) b_dev: vec2<f32>,
@@ -47,7 +69,7 @@ struct VertexOutput {
     // how far the neighbour at each end runs before it stops
     @location(7) @interpolate(flat) reach: vec2<f32>,
 }
-
+${covers ? COVER_STAGES : ''}
 // What a segment does at one of its ends, as util/join.ts writes it.
 const END_BUTT: f32 = ${KIND_BUTT.toFixed(1)};
 const END_ROUND_CAP: f32 = ${KIND_ROUND_CAP.toFixed(1)};
@@ -74,6 +96,13 @@ fn endReach(join: vec4<f32>, half_w: f32, outward: vec2<f32>) -> f32 {
 
 @vertex
 fn main_vertex(in: VertexInput, @builtin(vertex_index) vertexIndex: u32) -> VertexOutput {
+${
+  covers
+    ? `    if in.join_end.w == END_COVER {
+        return coverVertex(covers[u32(in.reach.x)], vertexIndex);
+    }`
+    : ''
+}
     let d = dpi();
     let delta = in.end - in.start;
     let direction = safeDirection(delta);
@@ -194,6 +223,13 @@ fn runsOn(join: vec4<f32>) -> bool {
  * draws a smooth one.
  */
 fn fragmentColor(in: VertexOutput) -> vec4<f32> {
+${
+  covers
+    ? `    if in.join_end.w == END_COVER {
+        return vec4<f32>(in.fill.rgb, in.fill.a * covered(in));
+    }`
+    : ''
+}
     let ab = in.b_dev - in.a_dev;
     let len = length(ab);
     let e = safeDirection(ab);
@@ -212,6 +248,18 @@ fn fragmentColor(in: VertexOutput) -> vec4<f32> {
     return vec4<f32>(in.fill.rgb, in.fill.a * cover * behind * ahead);
 }
 
+${covers ? fragmentTail(blend) : rampAndMaskEntries(blend)}
+`;
+}
+
+/** The segment shader every mark strokes an outline with. */
+export const slineShader = (blend: string): string => segmentShader(blend, false);
+
+/** The same, drawing the cover quads of a mark's fills between its outlines. */
+export const slineCoverShader = (blend: string): string => segmentShader(blend, true);
+
+/** What a segment draws into besides the frame in one colour: from a ramp, and into a mask. */
+const rampAndMaskEntries = (blend: string): string => `
 /**
  * The same coverage, with the colour taken from the ramp rather than from the
  * instance. A stroke that is both a gradient and dashed has to come through
@@ -240,5 +288,47 @@ fn main_fragment_mask(in: VertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
     return vec4<f32>(fragmentColor(in).a, 0.0, 0.0, 1.0);
+}
+`;
+
+/** The rows a cover instance is looked up in, and the page its coverage is on. */
+const COVER_ROWS = `@group(1) @binding(0) var coverage: texture_2d<f32>;
+
+// One fill, as FillAtlas.writeCover lays it out and padded to four vectors.
+struct CoverRow {
+    // x, y, width and height in logical pixels from the canvas origin
+    box: vec4<f32>,
+    // where the box starts, in device pixels on the canvas and in texels on the page
+    origin: vec4<f32>,
+    colour: vec4<f32>,
+    // x is 1 where the page holds the box turned
+    turned: vec4<f32>,
+}
+
+@group(2) @binding(0) var<storage, read> covers: array<CoverRow>;`;
+
+/**
+ * A cover quad through the segment's own varyings: the start join carries
+ * where the box starts, and the end join the kind that marks it and whether
+ * the page holds it turned. Read back the way shaders/fillCover.ts reads one.
+ */
+const COVER_STAGES = `
+const END_COVER: f32 = ${KIND_COVER.toFixed(1)};
+
+fn coverVertex(row: CoverRow, vertexIndex: u32) -> VertexOutput {
+    var corners = ${UNIT_QUAD};
+    let p = row.box.xy + corners[vertexIndex] * row.box.zw;
+    var out: VertexOutput;
+    out.pos = vec4<f32>(toNdc(p, uniforms.resolution), 0.0, 1.0);
+    out.fill = row.colour;
+    out.join_start = row.origin;
+    out.join_end = vec4<f32>(row.turned.x, 0.0, 0.0, END_COVER);
+    return out;
+}
+
+fn covered(in: VertexOutput) -> f32 {
+    let local = in.pos.xy - in.join_start.xy;
+    let texel = vec2<i32>(in.join_start.zw + select(local, local.yx, in.join_end.x > 0.5));
+    return min(abs(textureLoad(coverage, texel, 0).r), 1.0);
 }
 `;
