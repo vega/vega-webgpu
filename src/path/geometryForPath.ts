@@ -1,4 +1,3 @@
-import bezier from 'adaptive-bezier-curve';
 import simplify from 'simplify-path';
 import triangulate from 'triangulate-contours';
 import { pathParse, pathRender } from 'vega-scenegraph';
@@ -6,12 +5,12 @@ import type { GPUVegaCanvasContext } from '../types/context.js';
 import type { PathGeometry, Point } from '../types/geometry.js';
 import { setVariant } from '../util/lru.js';
 import { warnOnce } from '../util/warn.js';
+import { ContourSink } from './contourSink.js';
 
 const EMPTY: PathGeometry = { lines: [], triangles: [] };
 
 /**
- * An svg path as polyline contours, flattening the curves and leaving the
- * straight runs alone.
+ * An svg path as polyline contours.
  *
  * The commands come from vega's own path renderer, which is what the canvas
  * `path` mark draws with, so its reading of a path is ours. That matters
@@ -20,101 +19,18 @@ const EMPTY: PathGeometry = { lines: [], triangles: [] };
  * came before, `T` does too while its relative form `t` checks, and an arc with
  * a zero radius is dropped where the spec draws a line to its end. Reading the
  * same commands is the only way the two renderers agree on those.
- *
- * A straight run keeps its two points at any flatness. The flattener this
- * replaced normalized every command to a cubic first, so a lineTo arrived as a
- * bezier with its control points on its own ends and was subdivided like any
- * other curve. The subdivision does not land on the ends, so the corners moved:
- * at a fine setting a step line's corner at (256.5, 65) came back as
- * (256.5, 64.93) and the join built there lost its tip.
- *
- * `subdivideStraight` gives back what that flattener produced, redundant points
- * and repeats and all, for the one caller that wants it: see the fallback in
- * geometryForPath.
  */
 function contoursOf(path: string, scale: number, subdivideStraight = false, scaleX = 1, scaleY = 1): Point[][] {
-  const out: Point[][] = [];
-  let points: Point[] = [];
-  let px = 0;
-  let py = 0;
-  let sx = 0;
-  let sy = 0;
-
-  const flush = (): void => {
-    if (points.length > 0) {
-      out.push(points);
-      points = [];
-    }
-  };
-
-  const curve = (x1: number, y1: number, x2: number, y2: number, x: number, y: number): void => {
-    const from = points.length;
-    bezier([px, py], [x1, y1], [x2, y2], [x, y], scale, points);
-    // Both ends come back, so the point shared with the previous segment
-    // repeats. The subdivided form keeps those on purpose, since it exists to
-    // hand tess2 the shape the old flattener did, down to the repeats.
-    if (!subdivideStraight && from > 0 && samePoint(points[from - 1], points[from])) {
-      points.splice(from, 1);
-    }
-    px = x;
-    py = y;
-  };
-
-  const line = (x: number, y: number): void => {
-    if (subdivideStraight) {
-      curve(px, py, x, y, x, y);
-      return;
-    }
-    pushPoint(points, px, py);
-    pushPoint(points, x, y);
-    px = x;
-    py = y;
-  };
-
   let commands;
   try {
     commands = pathParse(path);
   } catch {
     warnOnce('path', '[vega-webgpu] An svg path could not be parsed and is not drawn.');
-    return out;
+    return [];
   }
-
-  pathRender(
-    {
-      moveTo(x, y) {
-        flush();
-        px = sx = x;
-        py = sy = y;
-      },
-      lineTo: line,
-      bezierCurveTo: curve,
-      quadraticCurveTo(cx, cy, x, y) {
-        // the cubic a quadratic raises to, which is what the old parser emitted
-        curve(px + (2 / 3) * (cx - px), py + (2 / 3) * (cy - py), x + (2 / 3) * (cx - x), y + (2 / 3) * (cy - y), x, y);
-      },
-      closePath() {
-        line(sx, sy);
-      },
-    },
-    commands,
-    0,
-    0,
-    scaleX,
-    scaleY,
-  );
-  flush();
-  return out;
-}
-
-function samePoint(a: Point, b: Point): boolean {
-  return a[0] === b[0] && a[1] === b[1];
-}
-
-function pushPoint(points: Point[], x: number, y: number): void {
-  const last = points[points.length - 1];
-  if (!last || last[0] !== x || last[1] !== y) {
-    points.push([x, y]);
-  }
+  const sink = new ContourSink(scale, subdivideStraight);
+  pathRender(sink, commands, 0, 0, scaleX, scaleY);
+  return sink.contours();
 }
 
 /** Triangulates contours, or null when tess2 cannot. */
