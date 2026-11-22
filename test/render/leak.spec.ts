@@ -6,12 +6,17 @@ test('buffers are not leaked across renders and renderer swaps', async ({ page }
   await page.goto(harnessUrl('spec', 'jobs'));
   await waitForRender(page, 90_000);
   const out = await page.evaluate(async () => {
-    const counts = { buffers: 0, bufferBytes: 0, destroyed: 0, devices: 0 };
+    const counts = { buffers: 0, bufferBytes: 0, destroyed: 0, bindGroups: 0, devices: 0 };
     const origBuf = GPUDevice.prototype.createBuffer;
     GPUDevice.prototype.createBuffer = function (d: GPUBufferDescriptor) {
       counts.buffers++;
       counts.bufferBytes += d.size;
       return origBuf.call(this, d);
+    };
+    const origGroup = GPUDevice.prototype.createBindGroup;
+    GPUDevice.prototype.createBindGroup = function (d: GPUBindGroupDescriptor) {
+      counts.bindGroups++;
+      return origGroup.call(this, d);
     };
     const origDestroy = GPUBuffer.prototype.destroy;
     GPUBuffer.prototype.destroy = function () {
@@ -44,18 +49,29 @@ test('buffers are not leaked across renders and renderer swaps', async ({ page }
     };
 
     const snap = () => ({ ...counts });
+    /** What ten renders of the unchanged scene create and destroy. */
     const render10 = async () => {
+      const from = snap();
       const r = view._renderer;
       const scene = (view as unknown as { scenegraph: () => { root: unknown } }).scenegraph().root;
       for (let i = 0; i < 10; i++) {
         (r.render as (s: unknown) => unknown).call(r, scene);
         await (r._renderPromise as Promise<void>);
       }
+      const to = snap();
+      return {
+        buffers: to.buffers - from.buffers,
+        mb: +((to.bufferBytes - from.bufferBytes) / 1e6).toFixed(1),
+        destroyed: to.destroyed - from.destroyed,
+        bindGroups: to.bindGroups - from.bindGroups,
+      };
     };
 
-    const start = snap();
-    await render10();
-    const afterFirst = snap();
+    // The first ten fill the pool, which hands a buffer back two frames on, and
+    // the next ten are what a chart redrawing on hover costs from then on.
+    const firstBefore = await render10();
+    const settledBefore = await render10();
+    const beforeSwap = snap();
 
     view.renderer('canvas');
     await view.runAsync();
@@ -64,36 +80,99 @@ test('buffers are not leaked across renders and renderer swaps', async ({ page }
     await view.runAsync();
     const afterSwap = snap();
 
-    await render10();
-    const afterSecond = snap();
+    const firstAfter = await render10();
+    const settledAfter = await render10();
 
     return {
-      per10RendersBefore: {
-        buffers: afterFirst.buffers - start.buffers,
-        mb: +((afterFirst.bufferBytes - start.bufferBytes) / 1e6).toFixed(1),
-        destroyed: afterFirst.destroyed - start.destroyed,
-      },
+      firstBefore,
+      settledBefore,
       swap: {
-        devicesRequested: afterSwap.devices - afterFirst.devices,
-        buffers: afterSwap.buffers - afterFirst.buffers,
+        devicesRequested: afterSwap.devices - beforeSwap.devices,
+        buffers: afterSwap.buffers - beforeSwap.buffers,
       },
-      per10RendersAfter: {
-        buffers: afterSecond.buffers - afterSwap.buffers,
-        mb: +((afterSecond.bufferBytes - afterSwap.bufferBytes) / 1e6).toFixed(1),
-        destroyed: afterSecond.destroyed - afterSwap.destroyed,
-      },
-      totalDevices: afterSecond.devices,
+      firstAfter,
+      settledAfter,
+      totalDevices: snap().devices,
     };
   });
   console.log(JSON.stringify(out, null, 1));
-  // Buffers are still made per draw, they just have to be given back. Without
-  // that a hovered chart climbed into the gigabytes.
-  const before = out.per10RendersBefore;
-  const after = out.per10RendersAfter;
-  expect(before.destroyed / Math.max(before.buffers, 1), 'buffers made before a swap are released').toBeGreaterThan(
-    0.8,
-  );
-  expect(after.destroyed / Math.max(after.buffers, 1), 'buffers made after a swap are released').toBeGreaterThan(0.8);
+  // A buffer goes back into the pool and the next frame writes into it, so a
+  // frame that draws what the last one drew creates nothing, and nothing can
+  // pile up. Without the frame pool a hovered chart climbed into the gigabytes.
+  for (const [when, settled] of [
+    ['before a swap', out.settledBefore],
+    ['after a swap', out.settledAfter],
+  ] as const) {
+    expect(settled.buffers, `ten settled renders ${when} create buffers`).toBeLessThanOrEqual(10);
+    expect(settled.bindGroups, `ten settled renders ${when} create bind groups`).toBeLessThanOrEqual(10);
+    expect(settled.buffers - settled.destroyed, `buffers pile up ${when}`).toBeLessThanOrEqual(10);
+  }
   expect(out.swap.buffers, 'the swap itself redraws').toBeGreaterThan(0);
   expect(out.totalDevices, 'and it reuses the device rather than asking for another').toBeLessThanOrEqual(2);
+});
+
+/**
+ * What a frame creates while the view pans, which is the case a chart spends
+ * its time in: the marks move and nothing is added. A frame is one submit.
+ * The buffers are the same sizes frame to frame and come out of the pool, and
+ * the uniforms do not change, so their bind groups are the held ones.
+ */
+test('a pan creates next to nothing a frame', async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.goto(harnessUrl('spec', 'scatter-plot-panzoom'));
+  await waitForRender(page, 90_000);
+  await page.evaluate(() => {
+    const counts = { buffers: 0, bindGroups: 0, frames: 0 };
+    (window as unknown as { __counts: typeof counts }).__counts = counts;
+    const origBuf = GPUDevice.prototype.createBuffer;
+    GPUDevice.prototype.createBuffer = function (d: GPUBufferDescriptor) {
+      counts.buffers++;
+      return origBuf.call(this, d);
+    };
+    const origGroup = GPUDevice.prototype.createBindGroup;
+    GPUDevice.prototype.createBindGroup = function (d: GPUBindGroupDescriptor) {
+      counts.bindGroups++;
+      return origGroup.call(this, d);
+    };
+    const origSubmit = GPUQueue.prototype.submit;
+    GPUQueue.prototype.submit = function (buffers: Iterable<GPUCommandBuffer>) {
+      counts.frames++;
+      return origSubmit.call(this, buffers);
+    };
+  });
+  const box = await page.locator('canvas.marks').first().boundingBox();
+  expect(box, 'the view has a canvas to drag on').toBeTruthy();
+  const { x, y, width, height } = box as { x: number; y: number; width: number; height: number };
+  const settle = () =>
+    page.evaluate(async () => {
+      await (window as unknown as { view: { runAsync(): Promise<unknown> } }).view.runAsync();
+      await new Promise(r => setTimeout(r, 50));
+    });
+  const drag = async (steps: number) => {
+    await page.mouse.move(x + width / 2, y + height / 2);
+    await page.mouse.down();
+    for (let i = 1; i <= steps; i++) {
+      await page.mouse.move(x + width / 2 + i * 3, y + height / 2 + i * 2);
+      await settle();
+    }
+    await page.mouse.up();
+    await settle();
+  };
+  const read = () => page.evaluate(() => ({ ...(window as unknown as { __counts: Record<string, number> }).__counts }));
+
+  // the first drag builds what panning needs
+  await drag(5);
+  const start = await read();
+  await drag(20);
+  const end = await read();
+  const frames = end.frames - start.frames;
+  const out = {
+    frames,
+    buffersPerFrame: +((end.buffers - start.buffers) / Math.max(frames, 1)).toFixed(2),
+    bindGroupsPerFrame: +((end.bindGroups - start.bindGroups) / Math.max(frames, 1)).toFixed(2),
+  };
+  console.log('PAN ' + JSON.stringify(out));
+  expect(frames, 'the drag redraws').toBeGreaterThan(5);
+  expect(out.buffersPerFrame, 'buffers a frame while panning').toBeLessThan(2);
+  expect(out.bindGroupsPerFrame, 'bind groups a frame while panning').toBeLessThan(1);
 });

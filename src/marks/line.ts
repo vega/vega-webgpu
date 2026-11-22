@@ -5,13 +5,12 @@ import { BufferManager } from '../util/bufferManager.js';
 import { blendKey } from '../util/blend.js';
 import { Color } from '../util/color.js';
 import { VertexBufferManager } from '../util/vertexManager.js';
-import { createUniformBindGroup } from '../util/webgpu.js';
 import type { Point } from '../types/geometry.js';
 import { CURVE_SUBDIVISIONS } from '../shaders/curve.js';
 import { BUTT_END, ROUND_END } from '../util/join.js';
 import { line as lineGeometry, lineSpans } from '../path/shapes.js';
 import {
-  clipMaskView,
+  drawUniforms,
   outlinePipelines,
   type OutlinePipelines,
   dashPatternOf,
@@ -30,30 +29,25 @@ import {
 
 const drawName = 'Line';
 
-/**
- * A group 0 bind group kept across draws, with everything it was built from.
- *
- * The clip mask belongs in there as much as the buffer does. The uniform block
- * only says whether a mask is bound, so two marks in one group that each carry
- * a clip path of their own share a uniform buffer, and the second was drawn cut
- * by the first one's coverage. The pipeline does not belong in there: every
- * mark pipeline shares the layout, so one group fits each blend and each curve.
- */
-interface HeldBindGroup {
-  group: GPUBindGroup;
-  buffer: GPUBuffer;
-  mask: GPUTextureView;
-}
-
 interface LineResources {
   device: GPUDevice;
   bufferManager: BufferManager;
   /** Pipelines for a segment stroke, which is what a plain line is drawn as. */
   outline: OutlinePipelines;
-  /** What segments and curve spans both draw with. */
-  uniforms: HeldBindGroup | null;
   /** basis and bezier share this layout and differ only in the shader. */
   spanVertexManager: VertexBufferManager;
+  /** Each curve's instances, by the list of points they were built from. */
+  curves: WeakMap<SceneLinePoint[], HeldCurve>;
+}
+
+/** A curve's instances and the stubs its round caps are drawn on, with what they were built from. */
+interface HeldCurve {
+  kind: CurveKind;
+  style: string;
+  /** x, y and defined of every point. */
+  points: Float64Array;
+  rows: Float32Array;
+  stubs: Point[][];
 }
 
 /**
@@ -78,31 +72,19 @@ function getResources(device: GPUDevice, ctx: GPUVegaCanvasContext, vb: Bounds):
     );
     return {
       spanVertexManager,
+      curves: new WeakMap(),
       device,
       bufferManager,
       outline,
-      uniforms: null,
     };
   });
 }
 
 /**
- * The group 0 bind group for the uniforms in force. The batch only merges draws
- * whose bind groups are the same object, so it is held rather than rebuilt.
+ * Queues segment instances into the shared batch. The batch only merges draws
+ * whose bind groups are the same object, which the draw state's are for the
+ * same uniforms and clip mask.
  */
-function heldUniforms(device: GPUDevice, ctx: GPUVegaCanvasContext, res: LineResources): GPUBindGroup {
-  const buffer = res.bufferManager.sharedUniformBuffer();
-  const mask = clipMaskView(ctx, device);
-  const held = res.uniforms;
-  if (held !== null && held.buffer === buffer && held.mask === mask) {
-    return held.group;
-  }
-  const group = createUniformBindGroup(drawName, device, buffer, mask);
-  res.uniforms = { group, buffer, mask };
-  return group;
-}
-
-/** Queues segment instances into the shared batch. */
 function queueSegments(
   device: GPUDevice,
   ctx: GPUVegaCanvasContext,
@@ -115,7 +97,7 @@ function queueSegments(
     vertexManager: res.outline.vertexManager,
     pipeline: res.outline.pipelineFor(blend),
     clip: ctx._clip,
-    bindGroups: [heldUniforms(device, ctx, res)],
+    bindGroups: [drawUniforms(ctx, device)],
   });
   ctx._renderQueue.queueBatchInstance(rows);
 }
@@ -189,12 +171,7 @@ function drawOutline(
     queueSegments(device, ctx, res, data, blend);
     return;
   }
-  enqueueOutline(
-    targetOf(ctx, device, res.outline.name, res.outline, res.bufferManager, res.bufferManager.sharedUniformBuffer()),
-    data,
-    ramp,
-    blend,
-  );
+  enqueueOutline(targetOf(ctx, device, res.outline.name, res.outline, res.bufferManager), data, ramp, blend);
 }
 
 /**
@@ -431,8 +408,7 @@ function drawCurve(
   if (!first.stroke || (first.strokeWidth ?? 1) <= 0) {
     return;
   }
-  const stubs = new CapStubs();
-  const rows = CURVES[kind].instances(points, stubs);
+  const { rows, stubs } = curveInstances(res, points, kind);
   if (rows.length === 0) {
     return;
   }
@@ -452,13 +428,13 @@ function drawCurve(
     pipeline,
     clip: ctx._clip,
     vertexCount: 6 * CURVE_SUBDIVISIONS,
-    bindGroups: [heldUniforms(device, ctx, res)],
+    bindGroups: [drawUniforms(ctx, device)],
   });
   ctx._renderQueue.queueBatchInstance(rows);
 
   if (first.strokeCap === 'round') {
     const caps = segmentInstances(
-      stubs.done(),
+      stubs,
       Color.from(first.stroke, first.opacity, first.strokeOpacity),
       first.strokeWidth ?? 1,
       { ...strokeEnds(first), caps: [BUTT_END, ROUND_END] },
@@ -467,6 +443,58 @@ function drawCurve(
       queueSegments(device, ctx, res, caps, blend);
     }
   }
+}
+
+/**
+ * A curve's instances, built again only when a point or what the instances
+ * read off the first one has changed. Every other mark keeps its geometry
+ * between frames, and a chart that redraws on hover or pan re-ran d3's
+ * generator and repacked every span here.
+ *
+ * vega updates the points in place, so they are compared by value rather than
+ * by the list they arrive in.
+ */
+function curveInstances(res: LineResources, points: SceneLinePoint[], kind: CurveKind): HeldCurve {
+  const first = points[0];
+  const style = `${first.interpolate}|${first.orient}|${first.tension}|${first.stroke}|${first.opacity}|${first.strokeOpacity}|${first.strokeWidth}`;
+  const held = res.curves.get(points);
+  if (held && held.kind === kind && held.style === style && samePoints(held.points, points)) {
+    return held;
+  }
+  const stubs = new CapStubs();
+  const rows = CURVES[kind].instances(points, stubs);
+  // a lone batch chunk that is already a Float32Array goes up without a copy
+  const built = { kind, style, points: pointsOf(points), rows: Float32Array.from(rows), stubs: stubs.done() };
+  res.curves.set(points, built);
+  return built;
+}
+
+function pointsOf(points: SceneLinePoint[]): Float64Array {
+  const out = new Float64Array(points.length * 3);
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
+    out[i * 3] = p.x || 0;
+    out[i * 3 + 1] = p.y || 0;
+    out[i * 3 + 2] = p.defined === false ? 0 : 1;
+  }
+  return out;
+}
+
+function samePoints(held: Float64Array, points: SceneLinePoint[]): boolean {
+  if (held.length !== points.length * 3) {
+    return false;
+  }
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
+    if (
+      held[i * 3] !== (p.x || 0) ||
+      held[i * 3 + 1] !== (p.y || 0) ||
+      held[i * 3 + 2] !== (p.defined === false ? 0 : 1)
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene, vb: Bounds): void {

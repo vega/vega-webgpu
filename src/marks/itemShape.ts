@@ -78,9 +78,8 @@ export function itemShapeMark<T extends SceneItem & FillStyle & StrokeStyle>({
       ...fillResources(ctx, device, vb, name),
       cache: geometryCache(),
     }));
-    const uniformBuffer = res.bufferManager.createUniformBuffer();
-    const fillTarget = targetOf(ctx, device, name, res, res.bufferManager, uniformBuffer);
-    const outlineTarget = targetOf(ctx, device, res.outline.name, res.outline, res.bufferManager, uniformBuffer);
+    const fillTarget = targetOf(ctx, device, name, res, res.bufferManager);
+    const outlineTarget = targetOf(ctx, device, res.outline.name, res.outline, res.bufferManager);
 
     // Solid fills share one draw in paint order, and a gradient fill or an
     // outline closes the run.
