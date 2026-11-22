@@ -7,7 +7,7 @@ import { setVariant } from '../util/lru.js';
 import { warnOnce } from '../util/warn.js';
 import { ContourSink } from './contourSink.js';
 
-const EMPTY: PathGeometry = { lines: [], triangles: [] };
+const EMPTY: PathGeometry = { lines: [] };
 
 /**
  * An svg path as polyline contours.
@@ -54,8 +54,8 @@ const CURVE_FLATNESS = 4;
 const CURVE_TOLERANCE = 0.1;
 
 /**
- * Triangulates an SVG path string into fill triangles and outline contours.
- * Results are cached on the context, keyed by the path string.
+ * Traces an SVG path string into the contours a fill and an outline are drawn
+ * from. Results are cached on the context, keyed by the path string.
  *
  * `scale` is how finely a bezier is flattened. The default follows the curve
  * closely, which is what every consumer wants but one: `arc-shapes` goes from
@@ -99,12 +99,40 @@ export default function geometryForPath(
 
   // get a list of polylines/contours from svg contents
   const flat = contoursOf(path, flatness, false, scaleX, scaleY);
-  let lines = flat.map(contour => simplify(contour, CURVE_TOLERANCE));
+  const lines = flat.map(contour => simplify(contour, CURVE_TOLERANCE));
 
+  let triangles: number[] | undefined;
+  const geom: PathGeometry = {
+    lines,
+    // Only a symbol and a clip path still fill with triangles, so the path is
+    // not triangulated until one of them asks.
+    get triangles() {
+      return (triangles ??= trianglesOf(path, flat, lines, flatness, scaleX, scaleY));
+    },
+    // geometryForItem caches on this, and the flatness and scale shape it too
+    key: { path, variant },
+  };
+  setVariant(context._pathCache, path, variant, geom);
+  return geom;
+}
+
+/**
+ * Triangulates the contours of a path, as flat [x, y] pairs. `flat` is the
+ * contours as traced and `simplified` what they were reduced to.
+ */
+function trianglesOf(
+  path: string,
+  flat: Point[][],
+  simplified: Point[][],
+  flatness: number,
+  scaleX: number,
+  scaleY: number,
+): number[] {
   // Simplifying can nudge a contour into a self intersection, which tess2
   // reaches an undefined identifier on and throws. Dropping the shape there
   // loses it silently, and a county went missing off the choropleth that way,
   // so fall back to the contour as traced.
+  let lines = simplified;
   let tri = tessellate(lines);
   if (tri === null) {
     lines = flat;
@@ -127,11 +155,15 @@ export default function geometryForPath(
     lines = contoursOf(path, coarse, false, scaleX, scaleY).map(contour => simplify(contour, CURVE_TOLERANCE));
     tri = tessellate(lines);
   }
-  if (tri === null) {
-    tri = { positions: [], cells: [] };
-    warnOnce('tessellation', '[vega-webgpu] A path could not be tessellated and is not drawn.');
-  }
+  return flatTriangles(tri);
+}
 
+/** A triangulation as flat [x, y] pairs, and nothing where there is none. */
+function flatTriangles(tri: ReturnType<typeof triangulate> | null): number[] {
+  if (tri === null) {
+    warnOnce('tessellation', '[vega-webgpu] A path could not be tessellated and is not drawn.');
+    return [];
+  }
   const triangles: number[] = [];
   const { cells, positions } = tri;
   for (let ci = 0; ci < cells.length; ci++) {
@@ -141,13 +173,5 @@ export default function geometryForPath(
     const p3 = positions[cell[2]];
     triangles.push(p1[0], p1[1], p2[0], p2[1], p3[0], p3[1]);
   }
-
-  const geom: PathGeometry = {
-    lines,
-    triangles,
-    // geometryForItem caches on this, and the flatness and scale shape it too
-    key: { path, variant },
-  };
-  setVariant(context._pathCache, path, variant, geom);
-  return geom;
+  return triangles;
 }

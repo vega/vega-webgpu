@@ -4,18 +4,18 @@ import type { PathGeometry } from '../types/geometry.js';
 import type { ItemTransform } from '../path/geometryForItem.js';
 import type { FillStyle, SceneItem, StrokeStyle } from '../types/scene.js';
 import { DASH_FLATNESS } from '../path/geometryForPath.js';
-import geometryForItem from '../path/geometryForItem.js';
+import { fillShape } from '../path/fillShape.js';
 import { blendKey } from '../util/blend.js';
 import { DrawRun } from '../util/drawRun.js';
 import { joinChunks } from '../util/geometryBatch.js';
+import { enqueueFills, fillOrigin, hasFill, type Fill } from './fill.js';
 import {
-  cachedGeometryData,
+  cachedShape,
   geometryCache,
   itemKey,
   dashPatternOf,
   enqueueOutline,
   fillResources,
-  vertexData,
   getMarkResources,
   markItems,
   segmentInstances,
@@ -24,7 +24,6 @@ import {
   type FillResources,
   type GeometryCache,
   type MarkModule,
-  enqueueFill,
   paintOf,
   targetOf,
 } from './util.js';
@@ -40,12 +39,18 @@ interface ItemShapeMark<T> {
   /** The rotation and scale the item carries, for a mark whose items do. */
   transformOf?: (item: T) => ItemTransform;
   /**
-   * Whether the triangulation is held between frames. Only for a mark whose
-   * shape is settled by the fields `cachedGeometryData` compares: an arc is
-   * drawn from angles and radii it does not look at, so a held one would
-   * survive its own shape changing.
+   * Whether the traced shape is held between frames. Only for a mark whose
+   * shape is settled by the fields `cachedShape` compares: an arc is drawn
+   * from angles and radii it does not look at, so a held one would survive its
+   * own shape changing.
    */
   cached?: boolean;
+  /**
+   * Whether an item's contours may cross or overlap each other, which a path
+   * anyone can write may and an arc does not. The fill then takes its coverage
+   * from sample points, see `fillResources`.
+   */
+  overlapping?: boolean;
 }
 
 interface Resources extends FillResources {
@@ -53,11 +58,11 @@ interface Resources extends FillResources {
 }
 
 /**
- * arc and path: marks that triangulate one shape per item, fill it, and walk
- * its contours for the stroke.
+ * arc and path: marks that trace one shape per item, fill it, and walk its
+ * contours for the stroke.
  *
  * The two differ in where the shape comes from, whether the item carries a
- * transform of its own and whether the triangulation is worth holding. Paint
+ * transform of its own and whether the traced shape is worth holding. Paint
  * order, batching, the gradient routes and the outline are the same, and had
  * been written out twice.
  */
@@ -67,6 +72,7 @@ export function itemShapeMark<T extends SceneItem & FillStyle & StrokeStyle>({
   shapeOf,
   transformOf,
   cached,
+  overlapping,
 }: ItemShapeMark<T>): MarkModule {
   function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene, vb: Bounds): void {
     const items = markItems<T>(scene);
@@ -75,22 +81,20 @@ export function itemShapeMark<T extends SceneItem & FillStyle & StrokeStyle>({
     }
 
     const res = getMarkResources<Resources>(ctx, type, device, vb, () => ({
-      ...fillResources(ctx, device, vb, name),
+      ...fillResources(ctx, device, vb, name, undefined, overlapping),
       cache: geometryCache(),
     }));
     const fillTarget = targetOf(ctx, device, name, res, res.bufferManager);
     const outlineTarget = targetOf(ctx, device, res.outline.name, res.outline, res.bufferManager);
+    const origin = fillOrigin(vb);
 
     // Solid fills share one draw in paint order, and so do solid outlines. A
     // fill closes the outline run and an outline the fill run, which keeps each
     // item's fill under its own stroke and over the strokes before it. The links
     // of a network are paths with no fill, and as a draw each they were a
     // buffer, a bind group and a draw call per link and frame.
-    const fills = new DrawRun<Float32Array>(ctx._opaqueBackdrop, (chunks, blend) => {
-      const data = joinChunks(chunks);
-      if (data) {
-        enqueueFill(fillTarget, data, null, blend);
-      }
+    const fills = new DrawRun<Fill>(ctx._opaqueBackdrop, (run, blend) => {
+      enqueueFills(fillTarget, origin, run, null, blend, res.sampled);
     });
     const outlines = new DrawRun<Float32Array>(ctx._opaqueBackdrop, (chunks, blend) => {
       const data = joinChunks(chunks);
@@ -111,22 +115,22 @@ export function itemShapeMark<T extends SceneItem & FillStyle & StrokeStyle>({
       let held: PathGeometry | null = null;
       const shape = () => (held ??= shapeOf(ctx, item));
 
-      // The stroke is walked as segments, so it is left off the geometry. The
-      // shape is generated around the origin, so the item centre is baked in.
-      const strokeItem = { ...item, stroke: undefined };
-      const build = (): Float32Array => {
-        const geometry = geometryForItem(ctx, strokeItem, shape(), false, item.x || 0, item.y || 0, transform);
-        return vertexData(geometry.fillTriangles, geometry.fillCount, fill.colour);
-      };
-      const fillData = cached ? cachedGeometryData(res.cache, itemKey(item), item, fill.colour, build) : build();
-
-      if (fillData.length > 0) {
+      if (hasFill(item)) {
+        // The shape is generated around the origin, and the item centre is
+        // where the fill is placed rather than part of it.
+        const build = () => fillShape(shape(), transform);
+        const filled: Fill = {
+          shape: cached ? cachedShape(res.cache, itemKey(item), item, build) : build(),
+          x: item.x || 0,
+          y: item.y || 0,
+          colour: fill.colour,
+        };
         outlines.flush();
         if (fill.ramp) {
           fills.flush();
-          enqueueFill(fillTarget, fillData, fill.ramp, blend);
+          enqueueFills(fillTarget, origin, [filled], fill.ramp, blend, res.sampled);
         } else {
-          fills.add(fillData, blend);
+          fills.add(filled, blend);
         }
       }
       // After the fill, which is the order canvas paints them in. Enqueued

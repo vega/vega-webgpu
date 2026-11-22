@@ -49,7 +49,7 @@ export interface ItemTransform {
   scaleY: number;
 }
 
-const IDENTITY: ItemTransform = { angle: 0, scaleX: 1, scaleY: 1 };
+export const IDENTITY: ItemTransform = { angle: 0, scaleX: 1, scaleY: 1 };
 
 const DEG_TO_RAD = Math.PI / 180;
 
@@ -82,12 +82,12 @@ export default function geometryForItem(
   let fillOpacity = opacity * (item.fillOpacity ?? 1);
   let strokeOpacity = opacity * (item.strokeOpacity ?? 1);
 
-  const fillTriangleCoords = shapeGeom.triangles;
-
   if (item.fill === 'transparent') {
     fillOpacity = 0;
   }
   const fill = Boolean(item.fill) && fillOpacity > 0;
+  // read only for a fill, since reading it is what triangulates the path
+  const fillTriangleCoords = (fill && shapeGeom.triangles) || [];
 
   if (item.stroke === 'transparent') {
     strokeOpacity = 0;
