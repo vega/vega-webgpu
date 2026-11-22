@@ -55,7 +55,7 @@ view._renderer.wgOptions.debugLog = true;
 | `sampleCount` | MSAA samples per pixel, `4` or `1`. | `4` |
 | `redrawOnZoom` | Resize and redraw when browser zoom changes the pixel ratio. When `false` the canvas keeps its first ratio and the browser scales it. | `true` |
 | `renderLock` | While a frame is in flight, keep only the latest render call and run it next. | `true` |
-| `cacheShapes` | Keep triangulated geometry between frames. | `true` |
+| `cacheShapes` | Keep traced shape geometry between frames. | `true` |
 | `canvasTextDrift` | Place each label where the canvas renderer would, which can be a row off on a half pixel baseline. Only for matching a canvas view side by side. | `false` |
 | `offscreen` | Draw into a texture the renderer owns and leave the canvas blank, for a headless runner with no compositor. Read the frame with `captureFrame()`. | `false` |
 | `debugLog` | Log per-frame timings to the console. | `false` |

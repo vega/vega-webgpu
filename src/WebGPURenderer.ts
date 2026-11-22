@@ -5,6 +5,7 @@ import { MASK_FORMAT, drawClipMask, blendCompositeElement, pushGroupClip, pushPa
 import type { ClipMaskTarget, GPUVegaCanvasContext, GPUVegaOptions, GPUVegaScene } from './types/context.js';
 import { Color } from './util/color.js';
 import { GpuTimer } from './util/gpuTimer.js';
+import { FillAtlas } from './util/fillAtlas.js';
 import { RenderQueue, type FrameTargets } from './util/renderQueue.js';
 import resize, { pixelRatio } from './util/resize.js';
 import { bufferPool } from './util/bufferManager.js';
@@ -78,6 +79,7 @@ export default class WebGPURenderer extends Renderer {
   private _layerResolve: TextureSlot = { texture: null, device: null };
   private _backdrop: TextureSlot = { texture: null, device: null };
   private _offscreen: TextureSlot = { texture: null, device: null };
+  private _fills: (FillAtlas | undefined)[] = [];
   private _queue = new RenderQueue();
 
   private _renderCount = 0;
@@ -344,6 +346,10 @@ export default class WebGPURenderer extends Renderer {
     this._gpuTimer = null;
     this._clipMasks = [];
     this._clipMaskNext = 0;
+    for (const atlas of this._fills) {
+      atlas?.release();
+    }
+    this._fills = [];
     if (this._ctx) {
       this._ctx._shaderCache = {};
       this._ctx._pipelineCache = {};
@@ -494,6 +500,11 @@ export default class WebGPURenderer extends Renderer {
 
     this._applySampleCount(ctx);
     this._queue.startFrame((blendMode, clip) => blendCompositeElement(ctx, device, blendMode, clip));
+    for (const atlas of this._fills) {
+      if (atlas?.device === device) {
+        this.beginFills(atlas);
+      }
+    }
 
     const o = this._origin;
     const w = this._width;
@@ -564,6 +575,13 @@ export default class WebGPURenderer extends Renderer {
       [this._canvas?.width ?? 0, this._canvas?.height ?? 0],
       this._gpuTimer,
       targets,
+      (encoder, stamp) => {
+        let stamped = false;
+        for (const atlas of this._fills) {
+          stamped = atlas?.encode(encoder, 0, stamped ? undefined : stamp) || stamped;
+        }
+        return stamped;
+      },
     );
     if (this.markTimings) {
       this.markTimings['_draw'] = (this.markTimings['_draw'] ?? 0) + (t2 - t1);
@@ -845,6 +863,33 @@ export default class WebGPURenderer extends Renderer {
       return;
     }
     mark.draw.call(this, device, ctx, scene, bounds, markTypes);
+  }
+
+  /**
+   * Where the frame's fills get their coverage from, see util/fillAtlas.ts.
+   * One for the fills that sum area and one for those that count samples, each
+   * made by the first frame that fills that way. They live as long as the
+   * device, so a frame that fills what the last one filled finds its pages
+   * still drawn.
+   */
+  fillAtlas(device: GPUDevice, sampled = false): FillAtlas {
+    const ctx = this._ctx;
+    if (!ctx) {
+      throw new Error('[vega-webgpu] Cannot create the fill atlas before initialization.');
+    }
+    const slot = sampled ? 1 : 0;
+    let atlas = this._fills[slot];
+    if (atlas?.device !== device) {
+      atlas = new FillAtlas(ctx, device, sampled);
+      this._fills[slot] = atlas;
+      // made in the middle of a frame, by the first mark that fills
+      this.beginFills(atlas);
+    }
+    return atlas;
+  }
+
+  private beginFills(atlas: FillAtlas): void {
+    atlas.begin(this._canvas?.width ?? 0, this._canvas?.height ?? 0, this._ctx?._uniforms.resolution ?? [0, 0]);
   }
 
   /**

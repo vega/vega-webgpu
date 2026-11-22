@@ -1,0 +1,160 @@
+import { UNIT_QUAD } from './common.js';
+
+/**
+ * Signed area coverage of one contour edge, added into a page of the fill
+ * atlas.
+ *
+ * A fill is the winding number of its contours, and the winding at a point is
+ * the sum over the edges crossing the ray from it to the right, each counted
+ * by the way it runs. So an edge adds to every pixel on its left, over the
+ * rows it spans: the quad runs from the left side of the item's box to the
+ * edge, and the fragment stage gives each pixel the part of it that is left of
+ * the edge, times the height of the edge inside the row. Summed over a closed
+ * contour that is the area of the pixel the shape covers, which is what canvas
+ * fills with, where a triangulated fill had four samples to count.
+ *
+ * The target holds 16 bit floats, which add exactly only on a coarse grid. A
+ * pixel far left of the edges on its row takes plus and minus the height of
+ * each one, and outside the shape those have to cancel to exactly nothing, so
+ * y is snapped to 1/256 of a pixel before anything is measured against it. A
+ * height is then a multiple of 1/256, and so is a sum of them, for as long as
+ * it stays under 8. Past that a 16 bit float steps by 1/128.
+ *
+ * Summed area is the nonzero fill only while a pixel sees one sign of winding
+ * and no more than one turn of it. Two contours that each cover part of a
+ * pixel count the part they share twice, and two wound opposite ways cancel
+ * there. The second fragment entry is for a fill that cannot rule those out:
+ * it counts the winding at four sample points instead, one to a channel, so
+ * each point is inside or outside whatever overlaps there. A 16 bit float
+ * counts exactly to 2048 and stays there, which is still inside.
+ *
+ * The rows an edge spans are the page's rows. An item whose edges run mostly
+ * up and down is put on the page turned, so its tall edges lie along the rows
+ * and their quads stay short. See FillShape.
+ */
+export const fillCoverageShader = (): string => `
+struct Page {
+  size: vec2<f32>,
+}
+
+@group(0) @binding(0) var<uniform> page: Page;
+
+struct EdgeInput {
+  // both ends, in texels of the page
+  @location(0) edge: vec4<f32>,
+  // the item's box on the page, as left, top, right and bottom
+  @location(1) box: vec4<f32>,
+}
+
+struct VertexOutput {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) @interpolate(flat) edge: vec4<f32>,
+}
+
+fn snapRow(y: f32) -> f32 {
+    return round(y * 256.0) / 256.0;
+}
+
+@vertex
+fn main_vertex(@builtin(vertex_index) vertexIndex: u32, in: EdgeInput) -> VertexOutput {
+    var corners = ${UNIT_QUAD};
+    let corner = corners[vertexIndex];
+    let y0 = snapRow(in.edge.y);
+    let y1 = snapRow(in.edge.w);
+    let top = max(floor(min(y0, y1)), in.box.y);
+    let bottom = max(min(ceil(max(y0, y1)), in.box.w), top);
+    let left = in.box.x;
+    let right = max(min(ceil(max(in.edge.x, in.edge.z)), in.box.z), left);
+    let p = vec2<f32>(mix(left, right, corner.x), mix(top, bottom, corner.y));
+    var out: VertexOutput;
+    out.pos = vec4<f32>(p.x / page.size.x * 2.0 - 1.0, 1.0 - p.y / page.size.y * 2.0, 0.0, 1.0);
+    out.edge = vec4<f32>(in.edge.x, y0, in.edge.z, y1);
+    return out;
+}
+
+// the integral of clamp(t, 0, 1) from minus infinity to t
+fn clampedIntegral(t: f32) -> f32 {
+    if t <= 0.0 {
+        return 0.0;
+    }
+    if t >= 1.0 {
+        return t - 0.5;
+    }
+    return 0.5 * t * t;
+}
+
+// How much of a pixel is left of an edge that crosses it from lo to hi, both
+// measured from the pixel's left side: the mean of clamp(t, 0, 1) between them.
+fn leftOf(lo: f32, hi: f32) -> f32 {
+    // exactly one, so that a pixel clear of the edge takes its whole height
+    if lo >= 1.0 {
+        return 1.0;
+    }
+    if hi <= 0.0 {
+        return 0.0;
+    }
+    let width = hi - lo;
+    if width < 1e-4 {
+        return clamp(0.5 * (lo + hi), 0.0, 1.0);
+    }
+    return (clampedIntegral(hi) - clampedIntegral(lo)) / width;
+}
+
+@fragment
+fn main_fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+    let pixel = floor(in.pos.xy);
+    var a = in.edge.xy;
+    var b = in.edge.zw;
+    var winding = 1.0;
+    if a.y > b.y {
+        let swap = a;
+        a = b;
+        b = swap;
+        winding = -1.0;
+    }
+    let ya = max(a.y, pixel.y);
+    let yb = min(b.y, pixel.y + 1.0);
+    let height = yb - ya;
+    if height <= 0.0 {
+        discard;
+    }
+    let slope = (b.x - a.x) / (b.y - a.y);
+    let xa = a.x + slope * (ya - a.y) - pixel.x;
+    let xb = a.x + slope * (yb - a.y) - pixel.x;
+    let cover = leftOf(min(xa, xb), max(xa, xb));
+    return vec4<f32>(winding * height * cover, 0.0, 0.0, 0.0);
+}
+
+// 1 where a sample point of the pixel is level with the edge and left of it
+fn sampleLeftOf(a: vec2<f32>, b: vec2<f32>, slope: f32, point: vec2<f32>) -> f32 {
+    if point.y < a.y || point.y >= b.y {
+        return 0.0;
+    }
+    return select(0.0, 1.0, point.x < a.x + slope * (point.y - a.y));
+}
+
+@fragment
+fn main_fragment_samples(in: VertexOutput) -> @location(0) vec4<f32> {
+    let pixel = floor(in.pos.xy);
+    var a = in.edge.xy;
+    var b = in.edge.zw;
+    var winding = 1.0;
+    if a.y > b.y {
+        let swap = a;
+        a = b;
+        b = swap;
+        winding = -1.0;
+    }
+    if b.y <= a.y {
+        discard;
+    }
+    let slope = (b.x - a.x) / (b.y - a.y);
+    // eighths of a pixel, the pattern four sample antialiasing uses
+    return winding * vec4<f32>(
+        sampleLeftOf(a, b, slope, pixel + vec2<f32>(0.375, 0.125)),
+        sampleLeftOf(a, b, slope, pixel + vec2<f32>(0.875, 0.375)),
+        sampleLeftOf(a, b, slope, pixel + vec2<f32>(0.125, 0.625)),
+        sampleLeftOf(a, b, slope, pixel + vec2<f32>(0.625, 0.875)),
+    );
+}
+`;

@@ -3,6 +3,7 @@ import geometryForPath, { DASH_FLATNESS } from '../path/geometryForPath.js';
 import geometryForItem, { type ItemTransform } from '../path/geometryForItem.js';
 import { BufferManager, bufferPool, uploadBuffer } from '../util/bufferManager.js';
 import type { PathGeometry, Point } from '../types/geometry.js';
+import type { FillShape } from '../path/fillShape.js';
 import { dashPolyline, prepareDash } from '../util/dash.js';
 import {
   KIND_CAP_MEET,
@@ -88,8 +89,7 @@ export function drawUniforms(ctx: GPUVegaCanvasContext, device: GPUDevice): GPUB
 
 /**
  * Floats per triangulated vertex: position and colour. Every buffer
- * `vertexData` writes and every draw that consumes one is this wide, which is
- * also the layout `fillResources` builds its pipelines with.
+ * `vertexData` writes and every draw that consumes one is this wide.
  */
 const GEOMETRY_STRIDE = 6;
 
@@ -105,23 +105,6 @@ export function vertexData(triangles: Float32Array, count: number, color: RGBA):
     data[o + 4] = color[2];
     data[o + 5] = color[3];
   }
-  return data;
-}
-
-const heldFills = new WeakMap<Float32Array, { color: RGBA; data: Float32Array }>();
-
-/**
- * vertexData for triangles a cache already holds, kept beside them while the
- * colour stays the same. An area or a trail that has not moved is the same
- * cached geometry frame after frame.
- */
-export function heldVertexData(triangles: Float32Array, count: number, color: RGBA): Float32Array {
-  const held = heldFills.get(triangles);
-  if (held && sameColor(held.color, color)) {
-    return held.data;
-  }
-  const data = vertexData(triangles, count, color);
-  heldFills.set(triangles, { color, data });
   return data;
 }
 
@@ -383,19 +366,26 @@ export function enqueueFill(target: DrawTarget, data: Float32Array, ramp: Ramp |
   enqueueDraw(target, ramp, blend, [data.length / GEOMETRY_STRIDE], [target.bufferManager.createGeometryBuffer(data)]);
 }
 
-/** Queues a draw through the target's pipelines, sampling the ramp when there is one. */
+/**
+ * Queues a draw through the target's pipelines, sampling the ramp when there is
+ * one. `last` is a group the pipelines declare after those.
+ */
 export function enqueueDraw(
   target: DrawTarget,
   ramp: Ramp | null,
   blend: string,
   drawCounts: DrawCounts,
   vertexBuffers: GPUBuffer[],
+  last?: GPUBindGroup,
 ): void {
   const { ctx, device } = target;
   const pipeline = ramp ? target.gradientPipelineFor(blend) : target.pipelineFor(blend);
   const bindGroups = [target.uniforms];
   if (ramp) {
     bindGroups.push(createGradientBindGroup(getGradientResources(device, ctx), ramp.gradient, ramp.bounds));
+  }
+  if (last) {
+    bindGroups.push(last);
   }
   ctx._renderQueue.enqueue({ pipeline, drawCounts, vertexBuffers, bindGroups, clip: ctx._clip });
 }
@@ -409,8 +399,12 @@ export function enqueueDraw(
  * - `stroke-mask`: a stroke's coverage, into the single sampled mask.
  * - `composite`: a layer folded back into the frame, with the blend already
  *   evaluated in the shader.
+ * - `fill-coverage`: the edges of the frame's fills, summed into a page of
+ *   the fill atlas.
+ * - `fill-samples`: the same into a page that counts winding at sample
+ *   points, for a fill whose contours overlap.
  */
-export type PipelineTarget = 'frame' | 'clip-mask' | 'stroke-mask' | 'composite';
+export type PipelineTarget = 'frame' | 'clip-mask' | 'stroke-mask' | 'composite' | 'fill-coverage' | 'fill-samples';
 
 /** How a pipeline for `target` is built, given the blend it was asked for. */
 function targetState(
@@ -454,6 +448,10 @@ function targetState(
         shaderBlend: blend,
         record: none,
       };
+    case 'fill-coverage':
+      return { format: COVERAGE_FORMAT, samples: 1, state: SUM, shaderBlend: 'normal', record: none };
+    case 'fill-samples':
+      return { format: SAMPLES_FORMAT, samples: 1, state: SUM, shaderBlend: 'normal', record: none };
   }
 }
 
@@ -509,8 +507,9 @@ export function dashPatternOf(item: { strokeDash?: number[] | null }): number[] 
 }
 
 /**
- * What a mark that triangulates its shape needs: a solid fill, the same taking
- * its colour from a ramp, and an outline drawn through the segment shader.
+ * What a mark that fills a path needs: a fill painted through the coverage the
+ * fill atlas holds, the same taking its colour from a ramp, and an outline
+ * drawn through the segment shader.
  *
  * arc, area, path, shape and trail all want exactly this. A mark adds its own
  * fields by spreading this into its record rather than inheriting from it,
@@ -519,7 +518,8 @@ export function dashPatternOf(item: { strokeDash?: number[] | null }): number[] 
 export interface FillResources {
   device: GPUDevice;
   bufferManager: BufferManager;
-  vertexManager: VertexBufferManager;
+  /** Whether the fill takes its coverage from sample points, see `fillResources`. */
+  sampled: boolean;
   /** The fill, one pipeline per blend mode. */
   pipelineFor: (blend: string) => GPURenderPipeline;
   /** The same, taking the colour from a ramp. */
@@ -527,21 +527,34 @@ export interface FillResources {
   outline: OutlinePipelines;
 }
 
+/**
+ * `sampled` is for a mark whose contours may cross or overlap each other. A
+ * trail's do at every joint, since vega writes one closed contour per segment,
+ * and a path anyone can write may. The atlas sums the area each contour
+ * covers, and that is the fill everywhere but in a pixel two of them cover
+ * part of each: there the part they share is counted twice, or cancels where
+ * they are wound against each other. A sampled fill counts the winding at
+ * sample points instead, which is right whatever overlaps, in quarters of a
+ * pixel.
+ */
 export function fillResources(
   ctx: GPUVegaCanvasContext,
   device: GPUDevice,
   vb: Bounds,
   name: string,
   outlineName = `${name}Dash`,
+  sampled = false,
 ): FillResources {
   const bufferManager = new BufferManager(device, name);
-  const vertexManager = new VertexBufferManager(['float32x2', 'float32x4']); // position, colour
+  // box, where it starts on the canvas and on the page, colour, turned
+  const vertexManager = new VertexBufferManager([], ['float32x4', 'float32x4', 'float32x4', 'float32']);
+  const variant = sampled ? ':samples' : '';
   return {
     device,
     bufferManager,
-    vertexManager,
-    pipelineFor: blendPipelines(ctx, device, name, 'SolidFill', vertexManager),
-    gradientPipelineFor: blendPipelines(ctx, device, `${name}Gradient`, 'GradientFill', vertexManager),
+    sampled,
+    pipelineFor: blendPipelines(ctx, device, name, `FillCover${variant}`, vertexManager),
+    gradientPipelineFor: blendPipelines(ctx, device, `${name}Gradient`, `FillCoverGradient${variant}`, vertexManager),
     outline: outlinePipelines(ctx, device, outlineName),
   };
 }
@@ -717,6 +730,22 @@ const clipFills = new WeakMap<PathGeometry, Float32Array>();
 
 /** Single channel coverage, which is all a mask holds. */
 export const MASK_FORMAT: GPUTextureFormat = 'r8unorm';
+
+/**
+ * What a page of the fill atlas holds: the winding each pixel adds up to,
+ * signed, and past one where contours overlap. 16 bit floats are the widest
+ * that blend on every device.
+ */
+export const COVERAGE_FORMAT: GPUTextureFormat = 'r16float';
+
+/** The same for a page that counts winding at sample points, one count to a channel. */
+export const SAMPLES_FORMAT: GPUTextureFormat = 'rgba16float';
+
+/** Edges drawn into the fill atlas add up, each with its own sign. */
+const SUM: GPUBlendState = {
+  color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+  alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+};
 
 /** Coverage drawn into a mask keeps the largest of whatever overlaps there. */
 const MAX_COVERAGE: GPUBlendState = {
@@ -1277,9 +1306,9 @@ function roundedBorder(
 }
 
 /**
- * Per-item geometry cache, shared by the marks that triangulate. Rebuilding the
- * vertex data every frame is what makes a re-render cost multiples of canvas,
- * and the geometry only changes when the item's position, size or path does.
+ * Per-item shape cache, shared by the marks that fill a path. Tracing a path
+ * again every frame is what makes a re-render cost multiples of canvas, and
+ * the shape only changes when the item's position, size or path does.
  */
 export interface CacheableItem {
   x?: number;
@@ -1297,7 +1326,6 @@ export interface CacheableItem {
 export type BoundsSnapshot = { x1: number; y1: number; x2: number; y2: number };
 
 export interface GeometryCacheEntry<E = undefined> {
-  fill: RGBA;
   x?: number;
   y?: number;
   bounds?: BoundsSnapshot;
@@ -1306,15 +1334,15 @@ export interface GeometryCacheEntry<E = undefined> {
   angle?: number;
   scaleX?: number;
   scaleY?: number;
-  data: Float32Array;
-  /** What the caller keeps beside the data. */
+  shape: FillShape;
+  /** What the caller keeps beside the shape. */
   extra: E;
 }
 
 export type GeometryCache<E = undefined> = LruMap<unknown, GeometryCacheEntry<E>>;
 
 /**
- * A per-context geometry cache, bounded so a streaming session, where every
+ * A per-context shape cache, bounded so a streaming session, where every
  * frame brings new datum ids, cannot grow one without limit.
  */
 export function geometryCache<E = undefined>(): GeometryCache<E> {
@@ -1361,28 +1389,15 @@ export function sameColor(a: RGBA, b: RGBA): boolean {
   return a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3];
 }
 
-/** Copies positions from `source` and writes `color` into every vertex. */
-export function recolor(data: Float32Array, source: Float32Array, color: RGBA): void {
-  for (let i = 0; i < data.length; i += GEOMETRY_STRIDE) {
-    data[i] = source[i];
-    data[i + 1] = source[i + 1];
-    data[i + 2] = color[0];
-    data[i + 3] = color[1];
-    data[i + 4] = color[2];
-    data[i + 5] = color[3];
-  }
-}
-
 /**
- * The cache entry for an item whose geometry has not changed since it was
- * built. A colour-only change rewrites the colours over the cached positions
- * instead of triangulating again, and keeps them.
+ * The cache entry for an item whose shape has not changed since it was traced.
+ * The colour is not part of it: the edges carry none, so a colour change costs
+ * the item nothing.
  */
 export function cachedFill<E>(
   cache: GeometryCache<E>,
   key: unknown,
   item: CacheableItem,
-  fill: RGBA,
 ): GeometryCacheEntry<E> | undefined {
   const entry = cache.get(key);
   if (
@@ -1398,26 +1413,18 @@ export function cachedFill<E>(
   ) {
     return undefined;
   }
-  if (!sameColor(entry.fill, fill)) {
-    const data = new Float32Array(entry.data.length);
-    recolor(data, entry.data, fill);
-    entry.fill = fill;
-    entry.data = data;
-  }
   return entry;
 }
 
-/** Keeps an item's freshly built fill vertex data, for cachedFill to find. */
+/** Keeps an item's freshly traced shape, for cachedFill to find. */
 export function cacheFill<E>(
   cache: GeometryCache<E>,
   key: unknown,
   item: CacheableItem,
-  fill: RGBA,
-  data: Float32Array,
+  shape: FillShape,
   extra: E,
 ): void {
   cache.set(key, {
-    fill,
     x: item.x,
     y: item.y,
     bounds: copyBounds(item.bounds),
@@ -1426,24 +1433,23 @@ export function cacheFill<E>(
     angle: item.angle,
     scaleX: item.scaleX,
     scaleY: item.scaleY,
-    data,
+    shape,
     extra,
   });
 }
 
-/** The item's fill vertex data, building it only when the geometry changed. */
-export function cachedGeometryData(
+/** The item's shape, tracing it only when something it is traced from changed. */
+export function cachedShape(
   cache: GeometryCache,
   key: unknown,
   item: CacheableItem,
-  fill: RGBA,
-  build: () => Float32Array,
-): Float32Array {
-  const entry = cachedFill(cache, key, item, fill);
+  build: () => FillShape,
+): FillShape {
+  const entry = cachedFill(cache, key, item);
   if (entry) {
-    return entry.data;
+    return entry.shape;
   }
-  const data = build();
-  cacheFill(cache, key, item, fill, data, undefined);
-  return data;
+  const shape = build();
+  cacheFill(cache, key, item, shape, undefined);
+  return shape;
 }

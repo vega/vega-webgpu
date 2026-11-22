@@ -3,21 +3,20 @@ import type { GPUVegaCanvasContext, GPUVegaScene } from '../types/context.js';
 import type { PathGeometry } from '../types/geometry.js';
 import type { SceneAreaItem } from '../types/scene.js';
 import { DASH_FLATNESS } from '../path/geometryForPath.js';
-import geometryForItem from '../path/geometryForItem.js';
+import { fillShape } from '../path/fillShape.js';
 import { blendKey } from '../util/blend.js';
+import { enqueueFills, fillOrigin, hasFill } from './fill.js';
 import {
   dashPatternOf,
   enqueueMaskedOutline,
   enqueueOutline,
   fillResources,
-  heldVertexData,
   getMarkResources,
   segmentInstances,
   strokeEnds,
   strokeRuns,
   strokeReach,
   type MarkModule,
-  enqueueFill,
   paintOf,
   targetOf,
 } from './util.js';
@@ -31,45 +30,50 @@ interface OneShapeMark {
   name: string;
   shapeOf: ShapeOf;
   /**
-   * Whether the stroke is resolved through a coverage mask before it is
-   * composited. vega writes one closed contour per trail segment and
-   * consecutive contours overlap, so two antialiased fringes land on the same
-   * pixel where canvas fills the union of the bands once. An area is a single
-   * contour and needs no such pass.
+   * Whether the mark's contours overlap each other. vega writes one closed
+   * contour per trail segment and consecutive contours overlap, where an area
+   * is a single contour. An area interpolated as a trail is drawn as one, so
+   * it counts whatever the mark says.
+   *
+   * The fill then takes its coverage from sample points, see `fillResources`.
+   * The stroke is resolved through a coverage mask before it is composited,
+   * since two antialiased fringes land on the same pixel where canvas fills
+   * the union of the bands once.
    */
-  maskOutline: boolean;
+  overlapping: boolean;
 }
 
 /**
  * area and trail are the two marks whose items are one shape rather than one
- * each: the mark carries a single set of styles, the fill is one
- * triangulation, and the stroke is one walk of its contours.
+ * each: the mark carries a single set of styles, the fill is one shape, and
+ * the stroke is one walk of its contours.
  */
-export function oneShapeMark({ type, name, shapeOf, maskOutline }: OneShapeMark): MarkModule {
+export function oneShapeMark({ type, name, shapeOf, overlapping }: OneShapeMark): MarkModule {
   function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene, vb: Bounds): void {
     const items = scene.items as SceneAreaItem[];
     if (!items?.length) {
       return;
     }
 
-    const res = getMarkResources(ctx, type, device, vb, () => fillResources(ctx, device, vb, name));
-
     const item = items[0];
+    const overlaps = overlapping || item.interpolate === 'trail';
+    // each way of filling has pipelines of its own
+    const res = getMarkResources(ctx, overlaps ? `${type}:overlapping` : type, device, vb, () =>
+      fillResources(ctx, device, vb, name, undefined, overlaps),
+    );
+
     const blend = blendKey(item.blend);
     const bounds = scene.bounds ?? item.bounds;
     const fill = paintOf(item.fill, item.opacity, item.fillOpacity, bounds);
     const stroke = paintOf(item.stroke, item.opacity, item.strokeOpacity, bounds);
 
-    // The stroke is walked as segments, so it is left off the geometry.
     const dash = dashPatternOf(item);
     const shapeGeom = shapeOf(ctx, items);
-    const geometry = geometryForItem(ctx, { ...item, stroke: undefined }, shapeGeom, true);
-    const fillData = heldVertexData(geometry.fillTriangles, geometry.fillCount, fill.colour);
 
-    const fillTarget = targetOf(ctx, device, name, res, res.bufferManager);
-
-    if (fillData.length > 0) {
-      enqueueFill(fillTarget, fillData, fill.ramp, blend);
+    if (hasFill(item)) {
+      const fillTarget = targetOf(ctx, device, name, res, res.bufferManager);
+      const filled = { shape: fillShape(shapeGeom), x: 0, y: 0, colour: fill.colour };
+      enqueueFills(fillTarget, fillOrigin(vb), [filled], fill.ramp, blend, res.sampled);
     }
 
     // After the fill, which is the order canvas paints them in.
@@ -80,7 +84,7 @@ export function oneShapeMark({ type, name, shapeOf, maskOutline }: OneShapeMark)
         const outline = targetOf(ctx, device, res.outline.name, res.outline, res.bufferManager);
         // A ramp cannot be read back out of a coverage mask, so a gradient
         // stroke goes band by band whatever the mark asked for.
-        if (!maskOutline || stroke.ramp) {
+        if (!overlaps || stroke.ramp) {
           enqueueOutline(outline, data, stroke.ramp, blend);
         } else {
           enqueueMaskedOutline(outline, data, blend, stroke.colour, strokeReach(item));

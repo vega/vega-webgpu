@@ -3,19 +3,19 @@ import type { GPUVegaCanvasContext, GPUVegaScene } from '../types/context.js';
 import type { PathGeometry } from '../types/geometry.js';
 import type { SceneShapeItem } from '../types/scene.js';
 import { shape } from '../path/shapes.js';
-import geometryForItem, { itemTurn } from '../path/geometryForItem.js';
+import { fillShape, type FillShape } from '../path/fillShape.js';
+import { itemTurn } from '../path/geometryForItem.js';
 import { blendKey, needsBackdrop } from '../util/blend.js';
 import type { Point } from '../types/geometry.js';
 import { Color, type RGBA } from '../util/color.js';
 import { DrawRun } from '../util/drawRun.js';
-import { joinChunks } from '../util/geometryBatch.js';
+import { enqueueFills, fillOrigin, hasFill, type Fill } from './fill.js';
 import {
   SEGMENT_STRIDE,
   segmentCount,
   segmentInstances,
   writeSegments,
   enqueueOutline,
-  vertexData,
   getMarkResources,
   markItems,
   cacheFill,
@@ -28,7 +28,6 @@ import {
   strokeEnds,
   strokeRuns,
   type MarkModule,
-  enqueueFill,
   paintOf,
   targetOf,
   type Paint,
@@ -44,6 +43,8 @@ interface ShapeOutline {
   outline: string;
   stroke: RGBA;
   strokeIsGradient: boolean;
+  /** Whether the edges of a fill were built. An item with none, a border or a graticule, has no use for them. */
+  filled: boolean;
   /** Segments the item last wrote into the held outline buffer, while its outline is unchanged. */
   count?: number;
 }
@@ -95,19 +96,16 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
 
   const useCache = ctx._renderer.wgOptions.cacheShapes ?? true;
   const fillTarget = targetOf(ctx, device, drawName, res, res.bufferManager);
+  const origin = fillOrigin(vb);
 
   // Solid fills share one draw in paint order, and a gradient fill or an outline
   // drawn on its own closes the run.
-  const run = new DrawRun<Float32Array>(ctx._opaqueBackdrop, (chunks, blend) => {
-    const data = joinChunks(chunks);
-    if (data) {
-      enqueueFill(fillTarget, data, null, blend);
-    }
+  const run = new DrawRun<Fill>(ctx._opaqueBackdrop, (fills, blend) => {
+    enqueueFills(fillTarget, origin, fills, null, blend);
   });
   const outlineTarget = targetOf(ctx, device, res.outline.name, res.outline, res.bufferManager);
-  // Outlines draw after the fills, from one buffer the scene keeps. A sub pixel
-  // stroke on a triangulated ribbon takes its coverage from MSAA, which can
-  // only express quarter steps, so a 0.2 px country border came out patchy.
+  // Outlines draw after the fills, from one buffer the scene keeps, as segments
+  // with their own coverage, so a 0.2 px country border comes out even.
   const pending: { item: SceneShapeItem; lines: Point[][]; blend: string; kept: ShapeOutline | null }[] = [];
   // An outline only has to be rebuilt when something it is drawn from moved or
   // changed colour, which on a stroked choropleth is the difference between
@@ -120,13 +118,19 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
     const stroke = paintOf(item.stroke, item.opacity, item.strokeOpacity, item.bounds);
     let shapeGeom: PathGeometry | null = null;
     const geom = () => (shapeGeom ??= shape(ctx, item));
-    const [fillData, lines, unchanged, kept] = createGeometryData(ctx, res, item, fill, stroke, useCache, geom);
+    const filled = hasFill(item);
+    const [traced, lines, unchanged, kept] = tracedShape(res, item, stroke, filled, useCache, geom);
 
-    if (fillData.length > 0 && fill.ramp) {
-      run.flush();
-      enqueueFill(fillTarget, fillData, fill.ramp, blend);
-    } else {
-      run.add(fillData, blend);
+    if (filled) {
+      // vega translates to the item before it calls the generator, so a shape
+      // given an x or a y is filled there rather than at the origin
+      const painted: Fill = { shape: traced, x: item.x || 0, y: item.y || 0, colour: fill.colour };
+      if (fill.ramp) {
+        run.flush();
+        enqueueFills(fillTarget, origin, [painted], fill.ramp, blend);
+      } else {
+        run.add(painted, blend);
+      }
     }
     // One draw per item, see needsBackdrop.
     const layered = needsBackdrop(blend, ctx._opaqueBackdrop);
@@ -294,16 +298,21 @@ class OutlineBuffer {
   }
 }
 
-function createGeometryData(
-  ctx: GPUVegaCanvasContext,
+/** What an item with no fill carries in place of its edges. */
+const NO_FILL: FillShape = { edges: new Float64Array(0), bounds: [0, 0, 0, 0], turned: false };
+
+/**
+ * The shape an item fills and the contours its outline walks, traced again
+ * only when the item changed.
+ */
+function tracedShape(
   res: ShapeResources,
   item: SceneShapeItem,
-  fillPaint: Paint,
   strokePaint: Paint,
+  filled: boolean,
   useCache: boolean,
   geom: () => PathGeometry,
-): [fillData: Float32Array, lines: Point[][], unchanged: boolean, kept: ShapeOutline | null] {
-  const fill = fillPaint.colour;
+): [shape: FillShape, lines: Point[][], unchanged: boolean, kept: ShapeOutline | null] {
   const stroke = strokePaint.colour;
   const strokeIsGradient = strokePaint.ramp !== null;
 
@@ -311,34 +320,29 @@ function createGeometryData(
   // Keyed by the item itself, which vega keeps across re-renders of the same
   // tuple. A datum id is not unique: a county split across several polygons is
   // several items sharing one id, and they would then share one entry.
-  const entry = useCache ? cachedFill(res.cache, item, item, fill) : undefined;
-  if (entry) {
+  const entry = useCache ? cachedFill(res.cache, item, item) : undefined;
+  // an entry traced while the item had no fill has no edges to hand back
+  if (entry && (entry.extra.filled || !filled)) {
     const kept = entry.extra;
     const unchanged =
       outline === kept.outline && strokeIsGradient === kept.strokeIsGradient && sameColor(stroke, kept.stroke);
     kept.outline = outline;
     kept.stroke = stroke;
     kept.strokeIsGradient = strokeIsGradient;
-    return [entry.data, kept.lines, unchanged, kept];
+    return [entry.shape, kept.lines, unchanged, kept];
   }
 
-  // the outline draws as segments, so the triangulation only builds the fill
   const shapeGeom = geom();
-  // vega translates to the item and rotates before it calls the generator, so
-  // a shape given an x, y or angle is drawn there rather than at the origin
-  const geometry = geometryForItem(ctx, { ...item, stroke: undefined }, shapeGeom, false, item.x || 0, item.y || 0, {
-    angle: itemTurn(item),
-    scaleX: 1,
-    scaleY: 1,
-  });
-  const data = vertexData(geometry.fillTriangles, geometry.fillCount, fill);
+  // vega rotates before it calls the generator, so a shape given an angle is
+  // filled turned
+  const traced = filled ? fillShape(shapeGeom, { angle: itemTurn(item), scaleX: 1, scaleY: 1 }) : NO_FILL;
 
   if (!useCache) {
-    return [data, shapeGeom.lines, false, null];
+    return [traced, shapeGeom.lines, false, null];
   }
-  const kept: ShapeOutline = { lines: shapeGeom.lines, outline, stroke, strokeIsGradient };
-  cacheFill(res.cache, item, item, fill, data, kept);
-  return [data, shapeGeom.lines, false, kept];
+  const kept: ShapeOutline = { lines: shapeGeom.lines, outline, stroke, strokeIsGradient, filled };
+  cacheFill(res.cache, item, item, traced, kept);
+  return [traced, shapeGeom.lines, false, kept];
 }
 
 export default { draw } satisfies MarkModule;

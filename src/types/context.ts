@@ -35,7 +35,7 @@ export interface RenderUniforms {
 
 /** Renderer options adjustable via `view._renderer.wgOptions`. */
 export interface GPUVegaOptions {
-  /** Cache triangulated shape geometry between frames (experimental). */
+  /** Cache traced shape geometry between frames (experimental). */
   cacheShapes: boolean;
   /**
    * Bake a label's rotation into its atlas cell, which is how a rotated label

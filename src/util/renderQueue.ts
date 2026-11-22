@@ -26,6 +26,20 @@ export interface QueueElement {
   maskResolve?: GPUTextureView;
 }
 
+/**
+ * Passes of their own in the middle of the frame, which the frame's pass is
+ * broken for the way it is for a run that draws off the frame.
+ */
+interface QueuedPasses {
+  encode: (encoder: GPUCommandEncoder) => void;
+}
+
+type Queued = QueueElement | QueuedPasses;
+
+function isPasses(q: Queued): q is QueuedPasses {
+  return 'encode' in q;
+}
+
 /** Where a frame draws, beyond its own attachment. */
 export interface FrameTargets {
   /** What the frame resolves into, which a backdrop copy reads. */
@@ -56,7 +70,7 @@ export type Compositor = (blend: string, clip: ClipRect | undefined) => QueueEle
  * views on a page do not interfere with each other.
  */
 export class RenderQueue {
-  private queue: QueueElement[] = [];
+  private queue: Queued[] = [];
   private batch = new GeometryBatch();
   private batchInfo: RenderBatchInfo | null = null;
   private offFrame = false;
@@ -106,6 +120,17 @@ export class RenderQueue {
   }
 
   /**
+   * Queues passes that have to run between two draws of the frame: the fill
+   * atlas, filled again where a frame placed more than its pages hold. They
+   * break the frame's pass and need none of the targets a mask or a layer
+   * draws into, so they do not count as drawing off the frame.
+   */
+  enqueuePasses(encode: (encoder: GPUCommandEncoder) => void): void {
+    this.flushBatch();
+    this.queue.push({ encode });
+  }
+
+  /**
    * Starts collecting instances that share one pipeline (e.g. the segments
    * of many line marks) so they can be issued as a single draw call.
    * A subsequent draw with a different pipeline flushes the batch, keeping
@@ -152,6 +177,11 @@ export class RenderQueue {
    * Encodes all queued draws into render passes and submits them.
    * Scissor rects are clamped to the attachment size. WebGPU validation
    * rejects scissor rects that extend beyond the render target.
+   *
+   * `before` encodes what the frame reads and does not draw itself, which is
+   * the fill atlas, ahead of the frame's first pass. It is handed the stamp
+   * the frame's time starts at and says whether one of its passes took it, so
+   * the time measured covers those passes too.
    */
   submit(
     device: GPUDevice,
@@ -159,20 +189,36 @@ export class RenderQueue {
     attachmentSize: [width: number, height: number],
     timer?: GpuTimer | null,
     targets?: FrameTargets | null,
+    before?: (encoder: GPUCommandEncoder, stamp?: GPURenderPassTimestampWrites) => boolean,
   ): void {
     this.flushBatch();
     const queue = this.queue;
     this.queue = [];
     const commandEncoder = device.createCommandEncoder({ label: 'RenderQueue Encoder' });
-    if (targets && queue.some(q => q.pass)) {
-      encodeSplit(commandEncoder, renderPassDescriptor, queue, attachmentSize, targets);
+    let descriptor = renderPassDescriptor;
+    const stamps = descriptor.timestampWrites;
+    const start = stamps && {
+      querySet: stamps.querySet,
+      beginningOfPassWriteIndex: stamps.beginningOfPassWriteIndex,
+    };
+    if (before?.(commandEncoder, start) && stamps) {
+      descriptor = {
+        ...descriptor,
+        timestampWrites: { querySet: stamps.querySet, endOfPassWriteIndex: stamps.endOfPassWriteIndex },
+      };
+    }
+    const offFrame = queue.some(q => !isPasses(q) && q.pass !== undefined);
+    if ((targets && offFrame) || queue.some(isPasses)) {
+      encodeSplit(commandEncoder, descriptor, queue, attachmentSize, targets ?? null);
     } else {
       // All draws share one render pass: the attachment is loaded/cleared and
       // resolved exactly once per frame. Draw order = scenegraph paint order.
-      const passEncoder = commandEncoder.beginRenderPass(renderPassDescriptor);
+      const passEncoder = commandEncoder.beginRenderPass(descriptor);
       const state = freshPass();
       for (const q of queue) {
-        encodeDraw(passEncoder, q, attachmentSize, state);
+        if (!isPasses(q)) {
+          encodeDraw(passEncoder, q, attachmentSize, state);
+        }
       }
       passEncoder.end();
     }
@@ -192,18 +238,26 @@ export class RenderQueue {
  * MSAA resolve. A layer run reads the frame underneath the mark, so the pass
  * before that one has to resolve before the copy. The timer keeps its two
  * stamps across the whole set, and a pass carrying neither is rejected.
+ *
+ * Passes queued whole are a run of their own that encodes itself, and like a
+ * mask they need nothing of the frame. They need none of `targets` either,
+ * which is only there when something draws into a mask or a layer.
  */
 function encodeSplit(
   encoder: GPUCommandEncoder,
   descriptor: GPURenderPassDescriptor,
-  queue: QueueElement[],
+  queue: Queued[],
   attachmentSize: [width: number, height: number],
-  targets: FrameTargets,
+  targets: FrameTargets | null,
 ): void {
   const attachment = [...descriptor.colorAttachments][0] as GPURenderPassColorAttachment;
   const stamps = descriptor.timestampWrites;
-  const segments: { kind: 'frame' | 'mask' | 'layer'; items: QueueElement[] }[] = [];
+  const segments: Segment[] = [];
   for (const q of queue) {
+    if (isPasses(q)) {
+      segments.push({ kind: 'passes', items: [], encode: q.encode });
+      continue;
+    }
     const kind = q.pass ?? 'frame';
     const last = segments[segments.length - 1];
     // A run draws into one target, so two masks with different ones cannot
@@ -235,12 +289,18 @@ function encodeSplit(
       if (index === frames - 1) {
         writes.endOfPassWriteIndex = stamps.endOfPassWriteIndex;
       }
-      pass.timestampWrites = writes;
+      // the start may already be on a pass that ran ahead of the frame
+      if (writes.beginningOfPassWriteIndex !== undefined || writes.endOfPassWriteIndex !== undefined) {
+        pass.timestampWrites = writes;
+      }
     }
     return encoder.beginRenderPass(pass);
   };
 
   const beginRun = (kind: 'mask' | 'layer', view?: GPUTextureView, resolve?: GPUTextureView): GPURenderPassEncoder => {
+    if (!targets) {
+      throw new Error('[vega-webgpu] A draw off the frame has no target to draw into.');
+    }
     if (kind === 'mask') {
       return encoder.beginRenderPass({
         label: 'Coverage Mask',
@@ -285,17 +345,28 @@ function encodeSplit(
       continue;
     }
     passEncoder.end();
-    const runPass = beginRun(segment.kind, segment.items[0].maskView, segment.items[0].maskResolve);
-    const runState = freshPass();
-    for (const q of segment.items) {
-      encodeDraw(runPass, q, attachmentSize, runState);
+    if (segment.kind === 'passes') {
+      segment.encode?.(encoder);
+    } else {
+      const runPass = beginRun(segment.kind, segment.items[0].maskView, segment.items[0].maskResolve);
+      const runState = freshPass();
+      for (const q of segment.items) {
+        encodeDraw(runPass, q, attachmentSize, runState);
+      }
+      runPass.end();
     }
-    runPass.end();
     index++;
     passEncoder = beginFrame(index);
     state = freshPass();
   }
   passEncoder.end();
+}
+
+/** A stretch of the queue that shares a pass, or encodes passes of its own. */
+interface Segment {
+  kind: 'frame' | 'mask' | 'layer' | 'passes';
+  items: QueueElement[];
+  encode?: (encoder: GPUCommandEncoder) => void;
 }
 
 /** What a pass has set, so a draw that repeats it does not set it again. */
@@ -367,7 +438,7 @@ function sameClip(a: ClipRect | undefined, b: ClipRect | undefined): boolean {
 }
 
 /** Returns the clamped rect, or null when it collapses to nothing. */
-function clampClip(clip: ClipRect, size: [number, number]): ClipRect | null {
+export function clampClip(clip: ClipRect, size: [number, number]): ClipRect | null {
   const x = Math.min(Math.max(Math.floor(clip[0]), 0), size[0]);
   const y = Math.min(Math.max(Math.floor(clip[1]), 0), size[1]);
   const w = Math.min(Math.max(Math.floor(clip[2]), 0), size[0] - x);

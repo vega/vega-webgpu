@@ -27,10 +27,12 @@ export function preferredColorFormat(): GPUTextureFormat {
 
 /**
  * The bind groups a shader can declare. `uniforms` is the block every mark
- * shader has at group 0, the others are what a shader adds at group 1, and
+ * shader has at group 0, the others are what a shader adds after it, and
  * `composite` is the blend composite's pair of textures, its only group.
+ * `coverage` is a page of the fill atlas, and `page` is that page's size,
+ * the only group the pass that fills one has.
  */
-export type GroupName = 'uniforms' | 'gradient' | 'texture' | 'mask' | 'composite';
+export type GroupName = 'uniforms' | 'gradient' | 'texture' | 'mask' | 'composite' | 'coverage' | 'page';
 
 /** The groups of each pipeline layout, in group order. */
 const PIPELINE_GROUPS = {
@@ -39,6 +41,9 @@ const PIPELINE_GROUPS = {
   texture: ['uniforms', 'texture'],
   mask: ['uniforms', 'mask'],
   composite: ['composite'],
+  cover: ['uniforms', 'coverage'],
+  coverGradient: ['uniforms', 'gradient', 'coverage'],
+  edges: ['page'],
 } as const satisfies Record<string, readonly GroupName[]>;
 
 /** Which pipeline layout a shader is built with, by the groups it declares. */
@@ -71,6 +76,10 @@ function groupEntries(name: GroupName): GPUBindGroupLayoutEntry[] {
       return [loaded(0), uniform(1)];
     case 'composite':
       return [loaded(0), loaded(1)];
+    case 'coverage':
+      return [loaded(0)];
+    case 'page':
+      return [uniform(0)];
   }
 }
 

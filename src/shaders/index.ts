@@ -3,6 +3,8 @@ import type { BindingShape } from '../util/webgpu.js';
 import type { ShaderBuilder } from './common.js';
 import { blendCompositeShader } from './blendComposite.js';
 import { curveShader } from './curve.js';
+import { fillCoverGradientShader, fillCoverShader } from './fillCover.js';
+import { fillCoverageShader } from './fillCoverage.js';
 import { gradientFillShader } from './gradientFill.js';
 import { imageShader } from './image.js';
 import { maskCompositeShader } from './maskComposite.js';
@@ -19,6 +21,9 @@ import { textShader } from './text.js';
 const BUILDERS = {
   BlendComposite: blendCompositeShader,
   Curve: curveShader,
+  FillCover: fillCoverShader,
+  FillCoverGradient: fillCoverGradientShader,
+  FillCoverage: fillCoverageShader,
   GradientFill: gradientFillShader,
   Image: imageShader,
   MaskComposite: maskCompositeShader,
@@ -43,6 +48,9 @@ export type ShaderKey = keyof typeof BUILDERS | `${keyof typeof BUILDERS}:${stri
 const SHAPES: Record<keyof typeof BUILDERS, BindingShape> = {
   BlendComposite: 'composite',
   Curve: 'mark',
+  FillCover: 'cover',
+  FillCoverGradient: 'coverGradient',
+  FillCoverage: 'edges',
   GradientFill: 'gradient',
   Image: 'texture',
   MaskComposite: 'mask',

@@ -18,4 +18,5 @@ export default itemShapeMark<ScenePathItem>({
     scaleY: 1,
   }),
   cached: true,
+  overlapping: true,
 });
