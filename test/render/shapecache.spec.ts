@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { harnessUrl, waitForRender } from './drive.js';
 
 /**
- * The shape mark caches triangulated geometry per item. A key shared by two
+ * The shape mark caches the traced geometry per item. A key shared by two
  * items makes them fight over one entry, so both rebuild every frame and each
  * can read the other's geometry.
  */

@@ -21,7 +21,12 @@ interface Applied extends RenderResult {
 async function render(page: Page, url: string): Promise<Applied> {
   const result = await renderInHarness(page, url, 'webgpu');
   const state = await page.evaluate(() => {
-    const r = (window as unknown as { view?: { _renderer?: Record<string, unknown> } }).view?._renderer;
+    // a spec publishes its view and a fixture its renderer
+    const w = window as unknown as {
+      view?: { _renderer?: Record<string, unknown> };
+      renderer?: Record<string, unknown>;
+    };
+    const r = w.view?._renderer ?? w.renderer;
     const options = r?.wgOptions as { sampleCount: number; cacheShapes: boolean };
     const ctx = r?._ctx as {
       _sampleCount: number;
@@ -42,13 +47,12 @@ const sceneUrl = (scene: string, samples: number) => harnessUrl('scene', scene, 
 /** Pipelines bake the sample count, so a change has to reach them and redraw. */
 test('a changed sample count reaches the pipelines', async ({ page }) => {
   test.setTimeout(120_000);
-  // A triangulated fill with nothing stroked over it, which is what still takes
-  // its coverage from MSAA. `arc` used to serve and no longer does: its outline
-  // draws through the segment shader now, and that analytic stroke covers the
-  // very edge the sample count would have shown, down to 6 channel levels at
-  // dpr 1 and none at dpr 2.
-  const msaa = await render(page, specUrl('stacked-area', ''));
-  const single = await render(page, specUrl('stacked-area', '&sampleCount=1'));
+  // A symbol with a path of its own, which is triangulated and takes its
+  // coverage from MSAA. A filled path, arc, area, shape or trail no longer
+  // does: its coverage is worked out in the fill atlas, whatever the sample
+  // count, so `stacked-area` draws the same at one sample as at four.
+  const msaa = await render(page, sceneUrl('symbol-custom', 4));
+  const single = await render(page, sceneUrl('symbol-custom', 1));
 
   expect(msaa.sampleCount, 'the default is multisampled').toBeGreaterThan(1);
   expect(single.sampleCount, 'sampleCount=1 reached the context').toBe(1);
@@ -68,16 +72,16 @@ test('a changed sample count reaches the pipelines', async ({ page }) => {
  */
 test('a sample count changed between frames draws like one set from the start', async ({ page }) => {
   test.setTimeout(120_000);
-  const single = await render(page, specUrl('stacked-area', '&sampleCount=1'));
-  const msaa = await render(page, specUrl('stacked-area', ''));
+  const single = await render(page, sceneUrl('symbol-custom', 1));
+  const msaa = await render(page, sceneUrl('symbol-custom', 4));
   const switched = await page.evaluate(async () => {
     const w = window as unknown as {
-      view: { _renderer: { wgOptions: { sampleCount: number }; _ctx: { _sampleCount: number } } };
+      renderer: { wgOptions: { sampleCount: number }; _ctx: { _sampleCount: number } };
       __snapshot: () => Promise<unknown>;
     };
-    w.view._renderer.wgOptions.sampleCount = 1;
+    w.renderer.wgOptions.sampleCount = 1;
     const shot = await w.__snapshot();
-    return { shot, samples: w.view._renderer._ctx._sampleCount };
+    return { shot, samples: w.renderer._ctx._sampleCount };
   });
   const png = shotToPng(switched.shot as Shot);
 
@@ -88,13 +92,13 @@ test('a sample count changed between frames draws like one set from the start', 
 
 /**
  * The same switch on scenes that draw through the clip mask, the trail's stroke
- * mask and its composite, and the blend composite. `stacked-area` builds none
- * of them. One of those left at the old count fails validation and the frame
- * comes out blank, and only a fresh renderer to compare with shows that. The
- * switch leaves blend-readback's pixels as they were, so there is no check that
- * the picture changed.
+ * mask and its composite, the blend composite, and a fill painted through the
+ * fill atlas. `symbol-custom` builds none of them. One of those left at the
+ * old count fails validation and the frame comes out blank, and only a fresh
+ * renderer to compare with shows that. The switch leaves blend-readback's
+ * pixels as they were, so there is no check that the picture changed.
  */
-for (const scene of ['group-mark-clip-path', 'trail-overlap', 'blend-readback']) {
+for (const scene of ['group-mark-clip-path', 'trail-overlap', 'blend-readback', 'area-shapes']) {
   for (const [from, to] of [
     [4, 1],
     [1, 4],
