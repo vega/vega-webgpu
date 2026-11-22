@@ -130,20 +130,20 @@ export const FLAT_MEAN_DEFAULT = 3;
  * level on it.
  *
  * What is over it is known and listed below. Two populations: the stroked
- * maps, where the order a shape's fill and stroke are drawn in differs from
- * canvas, and sparse specs whose inked pixels are nearly all edge, so coverage
- * is the average rather than a correction to it.
+ * maps, where the border between two shapes is most of the ink, and sparse
+ * specs whose inked pixels are nearly all edge, so coverage is the average
+ * rather than a correction to it.
  */
 export const BIAS_DELTA_DEFAULT = 2;
 
 export const biasDeltaOverrides: Record<string, number> = {
-  // Stroke order. The shape mark draws every fill and then every stroke, and
-  // canvas strokes each shape before it fills the next, so the next fill covers
-  // half of the stroke before it. A fill now leaves the seam canvas leaves on a
-  // shared edge, which used to hide part of this. Drawn in canvas order they
-  // read 0.239% and 0.169% of pixels, against 0.894% and 0.422% as they are.
-  'map-fit-stroked': 8, // 5.91, and 4.57 at dpr 2
-  'choropleth-stroked': 5, // 3.42, and 2.94 at dpr 2
+  // Stroked maps. A shape is stroked before the next one is filled, the order
+  // canvas paints them in, so the next fill covers half of the stroke before
+  // it in both. What is left is how the two cover a border a pixel wide. With
+  // every stroke drawn after every fill these read 5.91 and 3.42, and 0.422%
+  // and 0.894% of pixels against the 0.168% and 0.239% they read now.
+  'map-fit-stroked': 3.5, // 2.25, and 0.33 at dpr 2
+  'choropleth-stroked': 3, // 1.88, and 0.08 at dpr 2
   // what is left of the seam on a shared edge, unstroked
   'map-fit': 3.5, // 2.14, and 0.62 at dpr 2
   // Small symbols, so almost every inked pixel is an edge, and the two canvas
@@ -181,10 +181,9 @@ export const meanDeltaOverrides: Record<string, number> = {
   // block is 32.8, so the curves are where canvas puts them.
   'line-curves': 26, // 11.62 at dpr 1, 6.45 at dpr 2 on CI
 
-  // Stroked maps: the border between two shapes is most of the ink, and it is
-  // where the stroke order shows. See biasDeltaOverrides.
-  'map-fit-stroked': 24, // 12.12 at dpr 1, 5.73 at dpr 2
-  'choropleth-stroked': 19, // 9.33 at dpr 1, 3.25 at dpr 2
+  // A stroked map: the border between two shapes is most of the ink. See
+  // biasDeltaOverrides. `choropleth-stroked` reads 5.60 and 0.87 and needs none.
+  'map-fit-stroked': 15, // 7.66 at dpr 1, 2.98 at dpr 2
 
   // GPU text, many small labels each carrying its own glyph fringe.
   regression: 15, // 7.19 at dpr 1, 5.21 at dpr 2
@@ -205,30 +204,29 @@ export const renderDpr = Number(process.env.RENDER_DPR ?? 1);
 
 /** Per-spec budgets for the CI rasterizer, with the measured number in a note. */
 export const ciCrossCheckOverrides: Record<string, number> = {
-  // 1.341% there and 0.869% at dpr 2: the stroke order, see biasDeltaOverrides
-  'choropleth-stroked': 0.025,
-  // 0.914% there
-  'map-bind': 0.012,
+  // None is needed now that a shape is stroked before the next one is filled:
+  // `choropleth-stroked` reads 0.145% there and 0.217% at dpr 2, down from
+  // 1.341% and 0.869%, and `map-bind` 0.413% and 0.028%, down from 0.933%.
 };
 
 /** Per-spec signed-mean budgets for the CI rasterizer. */
 export const ciBiasDeltaOverrides: Record<string, number> = {
-  // the stroke order again, where the two rasterizers differ most
-  'map-fit-stroked': 14, // 10.50 there, 5.91 here
-  'choropleth-stroked': 8, // 6.00 there, 3.42 here
+  // a stroked map, where the two rasterizers cover a thin border differently
+  'map-fit-stroked': 5, // 2.35 there and 3.34 at dpr 2, 2.25 here
   // dense small marks, so most inked pixels are antialiased edge
   'scatter-brush-panzoom': 3.5, // 2.72 there
   'dot-plot': 3.5, // 2.67 there
   'legends-ordinal': 3.5, // 2.58 there
   'quantile-dot-plot': 3, // 2.31 there
-  'map-bind': 3, // 2.26 there
+  'map-bind': 3, // 1.40 there
 };
 
-/** Per-spec densest-tile budgets for the CI rasterizer. */
-export const ciTileOverrides: Record<string, number> = {
-  // 24.1% in one 32px square there at dpr 2 and 17.7% at dpr 1, 5.5% on a real adapter
-  'map-fit-stroked': 0.45,
-};
+/**
+ * Per-spec densest-tile budgets for the CI rasterizer. None is needed:
+ * `map-fit-stroked` held one at 24.1% while its strokes were drawn after every
+ * fill, and reads 8.5% there at dpr 2 and 2.2% at dpr 1.
+ */
+export const ciTileOverrides: Record<string, number> = {};
 
 /**
  * Measured locally, then given roughly 2x headroom because CI renders on a
@@ -251,14 +249,12 @@ export const crossCheckOverrides: Record<string, number | null> = {
   label: 0.002, // 0.110% at dpr 1, 0.000% at dpr 2
   'label-drift': 0.0002, // 0.003% at dpr 1, 0.000% at dpr 2
 
-  // The two that are inside the default with under 1.5x of room, so a
+  // The one that is inside the default with under 1.5x of room, so a
   // rasterizer that antialiases differently would fail a case that is not
   // wrong. The twelve entries the text and curve work closed are gone, and so
   // is `choropleth`, which reads 0.028% now that a fill is covered the way
-  // canvas covers it.
+  // canvas covers it. So are `choropleth-stroked` and `map-point-radius`, which
+  // read 0.239% and 0.343%, and 0.048% and 0.199% at dpr 2, now that a shape
+  // is stroked before the next one is filled.
   'dot-plot': 0.014, // 0.494% at dpr 1, 0.998% at dpr 2 on CI: many small labels, each with its own glyph fringe
-  'map-point-radius': 0.013, // 0.617% at dpr 1, 0.354% at dpr 2: geographic outlines
-
-  // Over the default, for the stroke order. See biasDeltaOverrides.
-  'choropleth-stroked': 0.016, // 0.894% at dpr 1, 0.257% at dpr 2
 };
