@@ -3,14 +3,15 @@ import { pathCurves, pathSymbols, pathTrail } from 'vega-scenegraph';
 import type { GPUVegaCanvasContext } from '../types/context.js';
 import type { PathGeometry } from '../types/geometry.js';
 import type { SceneArcItem, SceneAreaItem, SceneShapeItem } from '../types/scene.js';
-import geometryForPath from './geometryForPath.js';
+import type { ContourSink } from './contourSink.js';
+import geometryForPath, { geometryForSink } from './geometryForPath.js';
 
 type AreaPoint = SceneAreaItem;
 
 /** vega shape instances are d3-style generators with a context setter. */
 interface ShapeGenerator {
   (item: SceneShapeItem): string | null | undefined;
-  context(ctx: CanvasRenderingContext2D | null): ShapeGenerator;
+  context(ctx: ContourSink | null): ShapeGenerator;
 }
 
 const x = (item: AreaPoint) => item.x || 0;
@@ -92,9 +93,26 @@ export function lineSpans(items: AreaPoint[], sink: PathSink): void {
   lineShape.context(null);
 }
 
+/**
+ * Path geometry for a shape mark, traced from the calls its generator makes.
+ *
+ * A projected shape is a d3 path generator. Asked for a string it writes every
+ * coordinate out as text, which then has to be parsed back: on a rotating
+ * globe that was a 114 KB string and a third of the frame. Handed a context it
+ * calls moveTo and lineTo on it instead, which is how canvas draws the same
+ * shape, so the sink stands in for the context.
+ */
 export function shape(context: GPUVegaCanvasContext, item: SceneShapeItem, scale?: number): PathGeometry {
   const generator = ((item.mark as { shape?: unknown }).shape ?? item.shape) as ShapeGenerator;
-  return geometryForPath(context, generator.context(null)(item) ?? '', scale);
+  return geometryForSink(
+    context,
+    sink => {
+      generator.context(sink)(item);
+      // left the way vega's own callers expect to find it
+      generator.context(null);
+    },
+    scale,
+  );
 }
 
 /**
