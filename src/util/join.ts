@@ -29,6 +29,12 @@ export const KIND_MITER = 3;
 export const KIND_BEVEL = 4;
 /** Rounded off and cut back toward the end it faces, `cut` being half the way. */
 export const KIND_CAP_MEET = 5;
+/**
+ * Not an end at all: the instance is a fill's cover quad, drawn between the
+ * outlines of a mark that paints both from one buffer. Written as the kind of
+ * the far end, see `writeCoverInstance` in marks/util.ts.
+ */
+export const KIND_COVER = 6;
 export const BUTT_END: JoinEnd = [0, 0, 0, KIND_BUTT];
 export const ROUND_END: JoinEnd = [0, 0, 0, KIND_ROUND_CAP];
 

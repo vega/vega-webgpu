@@ -7,6 +7,7 @@ import type { FillShape } from '../path/fillShape.js';
 import { dashPolyline, prepareDash } from '../util/dash.js';
 import {
   KIND_CAP_MEET,
+  KIND_COVER,
   KIND_ROUND_CAP,
   capEnd,
   isLoop,
@@ -576,6 +577,8 @@ export interface OutlinePipelines {
   pipelineFor: (blend: string) => GPURenderPipeline;
   /** The same, taking the colour from a ramp. */
   gradientPipelineFor: (blend: string) => GPURenderPipeline;
+  /** Solid, for a buffer that carries the cover quads of the mark's fills between its segments. */
+  coverPipelineFor: (blend: string) => GPURenderPipeline;
 }
 
 /** What a mark needs to draw an outline, from a ramp when one is set. */
@@ -593,6 +596,7 @@ export function outlinePipelines(ctx: GPUVegaCanvasContext, device: GPUDevice, n
       vertexManager,
       'main_fragment_gradient',
     ),
+    coverPipelineFor: blendPipelines(ctx, device, `${name}Cover`, 'SLineCover', vertexManager),
   };
 }
 
@@ -1034,6 +1038,19 @@ const REACH = 17;
  * is any vertex that is itself a join.
  */
 const FAR_REACH = 1e7;
+
+/**
+ * Writes the instance that stands for a fill's cover quad among the segments
+ * of a buffer the SLineCover shader draws, returning where it stopped. `row`
+ * is the cover row it paints. Everything a segment is drawn from stays zero,
+ * so the plain segment shader draws nothing for one.
+ */
+export function writeCoverInstance(data: Float32Array, offset: number, row: number): number {
+  data.fill(0, offset, offset + SEGMENT_STRIDE);
+  data[offset + END_END + 3] = KIND_COVER;
+  data[offset + REACH] = row;
+  return offset + SEGMENT_STRIDE;
+}
 
 /** How the vertices between a run's ends are joined. */
 export interface StrokeJoin {
