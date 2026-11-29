@@ -3,8 +3,8 @@ import { pathCurves, pathSymbols, pathTrail } from 'vega-scenegraph';
 import type { GPUVegaCanvasContext } from '../types/context.js';
 import type { PathGeometry } from '../types/geometry.js';
 import type { SceneArcItem, SceneAreaItem, SceneShapeItem } from '../types/scene.js';
-import type { ContourSink } from './contourSink.js';
-import geometryForPath, { geometryForSink } from './geometryForPath.js';
+import { ContourSink } from './contourSink.js';
+import geometryForPath, { curveFlatness, simplifiedGeometry } from './geometryForPath.js';
 
 type AreaPoint = SceneAreaItem;
 
@@ -94,25 +94,45 @@ export function lineSpans(items: AreaPoint[], sink: PathSink): void {
 }
 
 /**
- * Path geometry for a shape mark, traced from the calls its generator makes.
+ * Traces the items of one shape mark from the calls their generator makes.
  *
  * A projected shape is a d3 path generator. Asked for a string it writes every
  * coordinate out as text, which then has to be parsed back: on a rotating
  * globe that was a 114 KB string and a third of the frame. Handed a context it
  * calls moveTo and lineTo on it instead, which is how canvas draws the same
  * shape, so the sink stands in for the context.
+ *
+ * The context is set once for the whole mark rather than per item. d3 keeps
+ * the clipping and resampling stages it builds for a context, and a call to
+ * `context()` hands it a new one whatever it is given, so set per item they
+ * were built again for every county of a map. `done` hands the generator back
+ * the way vega's own callers expect to find it.
  */
-export function shape(context: GPUVegaCanvasContext, item: SceneShapeItem, scale?: number): PathGeometry {
-  const generator = ((item.mark as { shape?: unknown }).shape ?? item.shape) as ShapeGenerator;
-  return geometryForSink(
-    context,
-    sink => {
-      generator.context(sink)(item);
-      // left the way vega's own callers expect to find it
-      generator.context(null);
-    },
-    scale,
-  );
+export class ShapeTracer {
+  private generator: ShapeGenerator | null = null;
+  private readonly sink: ContourSink;
+
+  constructor(context: GPUVegaCanvasContext) {
+    this.sink = new ContourSink(curveFlatness(context));
+  }
+
+  trace(item: SceneShapeItem): PathGeometry {
+    const generator = ((item.mark as { shape?: unknown }).shape ?? item.shape) as ShapeGenerator;
+    if (generator !== this.generator) {
+      this.generator?.context(null);
+      generator.context(this.sink);
+      this.generator = generator;
+    }
+    // whatever an item that threw left in it
+    this.sink.reset();
+    generator(item);
+    return simplifiedGeometry(this.sink.takeFlat());
+  }
+
+  done(): void {
+    this.generator?.context(null);
+    this.generator = null;
+  }
 }
 
 /**

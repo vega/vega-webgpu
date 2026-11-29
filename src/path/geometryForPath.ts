@@ -2,10 +2,10 @@ import simplify from 'simplify-path';
 import triangulate from 'triangulate-contours';
 import { pathParse, pathRender } from 'vega-scenegraph';
 import type { GPUVegaCanvasContext } from '../types/context.js';
-import type { PathGeometry, Point } from '../types/geometry.js';
+import type { FlatContours, PathGeometry, Point } from '../types/geometry.js';
 import { setVariant } from '../util/lru.js';
 import { warnOnce } from '../util/warn.js';
-import { ContourSink } from './contourSink.js';
+import { ContourSink, pointContours } from './contourSink.js';
 
 const EMPTY: PathGeometry = { lines: [] };
 
@@ -53,22 +53,145 @@ const CURVE_FLATNESS = 4;
 /** Douglas-Peucker tolerance in pixels. At 1.0 a gentle curve visibly facets. */
 const CURVE_TOLERANCE = 0.1;
 
+/** How finely a curve is flattened unless a caller says otherwise. See geometryForPath. */
+export function curveFlatness(context: GPUVegaCanvasContext): number {
+  return CURVE_FLATNESS * (context._uniforms.dpi || 1);
+}
+
 /**
- * The contours a generator draws, traced straight from its path calls where
- * geometryForPath reads them back out of a path string. `draw` is handed the
- * sink to draw into, in place of a canvas context.
+ * Traced contours as a fill and an outline are drawn from, simplified the way
+ * geometryForPath simplifies a path read from a string. Nothing is cached here,
+ * since there is no string to key on. The caller holds what comes back for as
+ * long as the item it was traced for has not changed.
  *
- * Nothing is cached here, since there is no string to key on. The caller holds
- * what comes back for as long as the item it was traced for has not changed.
+ * The point arrays an outline walks are only made when it asks for them, and
+ * a fill reads the coordinates.
  */
-export function geometryForSink(
-  context: GPUVegaCanvasContext,
-  draw: (sink: ContourSink) => void,
-  scale?: number,
-): PathGeometry {
-  const sink = new ContourSink(scale ?? CURVE_FLATNESS * (context._uniforms.dpi || 1));
-  draw(sink);
-  return { lines: sink.contours().map(contour => simplify(contour, CURVE_TOLERANCE)) };
+export function simplifiedGeometry(contours: FlatContours): PathGeometry {
+  const flat = simplifyFlat(contours, CURVE_TOLERANCE);
+  let lines: Point[][] | undefined;
+  return {
+    flat,
+    get lines() {
+      return (lines ??= pointContours(flat.xy, flat.ends));
+    },
+  };
+}
+
+/** Indices a simplification keeps, reused between contours. */
+let kept = new Int32Array(1024);
+let marks = new Uint8Array(1024);
+let stack = new Int32Array(2048);
+
+/**
+ * simplify-path over coordinates: a radial distance pass and then
+ * Douglas-Peucker, keeping exactly the points it keeps, so a contour traced
+ * this way is the one a path string gives. Neither pass makes a point.
+ */
+export function simplifyFlat({ xy, ends }: FlatContours, tolerance: number): FlatContours {
+  const sq = tolerance * tolerance;
+  const out = new Float64Array(xy.length);
+  const outEnds = new Uint32Array(ends.length);
+  let written = 0;
+  let from = 0;
+  for (let c = 0; c < ends.length; c++) {
+    const to = ends[c];
+    const n = to - from;
+    if (kept.length < n) {
+      kept = new Int32Array(n * 2);
+      marks = new Uint8Array(n * 2);
+      stack = new Int32Array(n * 4);
+    }
+    // the radial pass, as indices into the contour
+    let m = 0;
+    if (n <= 1) {
+      for (let k = from; k < to; k++) {
+        kept[m++] = k;
+      }
+    } else {
+      let prev = from;
+      kept[m++] = from;
+      for (let k = from + 1; k < to; k++) {
+        const dx = xy[k * 2] - xy[prev * 2];
+        const dy = xy[k * 2 + 1] - xy[prev * 2 + 1];
+        if (dx * dx + dy * dy > sq) {
+          kept[m++] = k;
+          prev = k;
+        }
+      }
+      if (prev !== to - 1) {
+        kept[m++] = to - 1;
+      }
+    }
+    // Douglas-Peucker over what the radial pass kept, marking the points to keep
+    if (m > 1) {
+      marks.fill(0, 0, m);
+      marks[0] = 1;
+      marks[m - 1] = 1;
+      let top = 0;
+      stack[top++] = 0;
+      stack[top++] = m - 1;
+      while (top > 0) {
+        const last = stack[--top];
+        const first = stack[--top];
+        let worst = sq;
+        let index = -1;
+        const ax = xy[kept[first] * 2];
+        const ay = xy[kept[first] * 2 + 1];
+        const bx = xy[kept[last] * 2];
+        const by = xy[kept[last] * 2 + 1];
+        for (let i = first + 1; i < last; i++) {
+          const d = segmentDistance(xy[kept[i] * 2], xy[kept[i] * 2 + 1], ax, ay, bx, by);
+          if (d > worst) {
+            index = i;
+            worst = d;
+          }
+        }
+        if (index >= 0) {
+          marks[index] = 1;
+          if (index - first > 1) {
+            stack[top++] = first;
+            stack[top++] = index;
+          }
+          if (last - index > 1) {
+            stack[top++] = index;
+            stack[top++] = last;
+          }
+        }
+      }
+    }
+    for (let i = 0; i < m; i++) {
+      if (m <= 1 || marks[i]) {
+        out[written * 2] = xy[kept[i] * 2];
+        out[written * 2 + 1] = xy[kept[i] * 2 + 1];
+        written++;
+      }
+    }
+    outEnds[c] = written;
+    from = to;
+  }
+  return { xy: out.slice(0, written * 2), ends: outEnds };
+}
+
+/** Square distance from a point to a segment, the way simplify-path measures it. */
+function segmentDistance(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
+  let x = x1;
+  let y = y1;
+  let dx = x2 - x;
+  let dy = y2 - y;
+  if (dx !== 0 || dy !== 0) {
+    const t = ((px - x) * dx + (py - y) * dy) / (dx * dx + dy * dy);
+    if (t > 1) {
+      x = x2;
+      y = y2;
+    } else if (t > 0) {
+      x += dx * t;
+      y += dy * t;
+    }
+  }
+  dx = px - x;
+  dy = py - y;
+  return dx * dx + dy * dy;
 }
 
 /**
@@ -106,8 +229,7 @@ export default function geometryForPath(
   // far from its own curve on a grid twice as fine. The flatness follows the
   // ratio, and a dash does not: it keeps the coarse contour whatever the ratio,
   // since it is measured along the polyline rather than drawn on it.
-  const dpi = context._uniforms.dpi || 1;
-  const flatness = scale ?? CURVE_FLATNESS * dpi;
+  const flatness = scale ?? curveFlatness(context);
 
   const variant = `${flatness}|${scaleX}|${scaleY}`;
   const cached = context._pathCache.get(path)?.get(variant);
