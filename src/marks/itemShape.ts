@@ -44,12 +44,6 @@ interface ItemShapeMark<T> {
    * own shape changing.
    */
   cached?: boolean;
-  /**
-   * Whether an item's contours may cross or overlap each other, which a path
-   * anyone can write may and an arc does not. The fill then takes its coverage
-   * from sample points, see `fillResources`.
-   */
-  overlapping?: boolean;
 }
 
 interface Resources extends FillResources {
@@ -71,7 +65,6 @@ export function itemShapeMark<T extends SceneItem & FillStyle & StrokeStyle>({
   shapeOf,
   transformOf,
   cached,
-  overlapping,
 }: ItemShapeMark<T>): MarkModule {
   function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene, vb: Bounds): void {
     const items = markItems<T>(scene);
@@ -80,7 +73,7 @@ export function itemShapeMark<T extends SceneItem & FillStyle & StrokeStyle>({
     }
 
     const res = getMarkResources<Resources>(ctx, type, device, vb, () => ({
-      ...fillResources(ctx, device, vb, name, undefined, overlapping),
+      ...fillResources(ctx, device, vb, name),
       cache: geometryCache(),
     }));
     const fillTarget = targetOf(ctx, device, name, res, res.bufferManager);
@@ -90,7 +83,7 @@ export function itemShapeMark<T extends SceneItem & FillStyle & StrokeStyle>({
     // Solid fills share one draw in paint order, and a gradient fill or an
     // outline closes the run.
     const run = new DrawRun<Fill>(ctx._opaqueBackdrop, (fills, blend) => {
-      enqueueFills(fillTarget, origin, fills, null, blend, res.sampled);
+      enqueueFills(fillTarget, origin, fills, null, blend);
     });
 
     for (const item of items) {
@@ -117,7 +110,7 @@ export function itemShapeMark<T extends SceneItem & FillStyle & StrokeStyle>({
         };
         if (fill.ramp) {
           run.flush();
-          enqueueFills(fillTarget, origin, [filled], fill.ramp, blend, res.sampled);
+          enqueueFills(fillTarget, origin, [filled], fill.ramp, blend);
         } else {
           run.add(filled, blend);
         }

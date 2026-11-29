@@ -69,8 +69,11 @@ const fitted = { x: 0, y: 0 };
  * neither uploaded nor drawn: the texture still holds it.
  */
 class Page implements EdgeRun {
+  /** The area the edges sum to, and the winding at sample points, see shaders/fillCoverage.ts. */
   texture: GPUTexture | null = null;
+  samples: GPUTexture | null = null;
   view: GPUTextureView | null = null;
+  samplesView: GPUTextureView | null = null;
   group: GPUBindGroup | null = null;
   buffer: GPUBuffer | null = null;
 
@@ -178,9 +181,12 @@ class Page implements EdgeRun {
 
   release(): void {
     this.texture?.destroy();
+    this.samples?.destroy();
     this.buffer?.destroy();
     this.texture = null;
+    this.samples = null;
     this.view = null;
+    this.samplesView = null;
     this.group = null;
     this.buffer = null;
     this.stale = true;
@@ -203,9 +209,6 @@ class Page implements EdgeRun {
  * A frame with more boxes than the pages hold starts over on the first page.
  * What was placed before that is painted first, then a pass in the middle of
  * the frame fills the pages again for what follows.
- *
- * A `sampled` atlas is the same with pages that count the winding at sample
- * points, for the fills whose contours overlap. See shaders/fillCoverage.ts.
  */
 export class FillAtlas {
   /**
@@ -238,7 +241,6 @@ export class FillAtlas {
   constructor(
     private readonly ctx: GPUVegaCanvasContext,
     readonly device: GPUDevice,
-    private readonly sampled = false,
   ) {}
 
   /** Starts a frame on a canvas of this many device pixels, drawn from this many logical ones. */
@@ -400,7 +402,10 @@ export class FillAtlas {
     page.group ??= this.device.createBindGroup({
       label: `Fill Coverage ${index} Bind Group`,
       layout: groupLayout(this.device, 'coverage'),
-      entries: [{ binding: 0, resource: page.view as GPUTextureView }],
+      entries: [
+        { binding: 0, resource: page.view as GPUTextureView },
+        { binding: 1, resource: page.samplesView as GPUTextureView },
+      ],
     });
     return page.group;
   }
@@ -459,6 +464,12 @@ export class FillAtlas {
             loadOp: 'clear',
             storeOp: 'store',
           },
+          {
+            view: page.samplesView as GPUTextureView,
+            clearValue: { r: 0, g: 0, b: 0, a: 0 },
+            loadOp: 'clear',
+            storeOp: 'store',
+          },
         ],
       });
       if (buffer && length > 0) {
@@ -469,9 +480,9 @@ export class FillAtlas {
             'Fill Coverage',
             'FillCoverage',
             this.vertexManager,
-            this.sampled ? 'main_fragment_samples' : undefined,
+            undefined,
             'normal',
-            this.sampled ? 'fill-samples' : 'fill-coverage',
+            'fill-coverage',
           ),
         );
         pass.setBindGroup(0, this.sizeGroup());
@@ -533,10 +544,17 @@ export class FillAtlas {
       page.texture = this.device.createTexture({
         label: `Fill Coverage ${index}`,
         size: [this.width, this.height, 1],
-        format: this.sampled ? SAMPLES_FORMAT : COVERAGE_FORMAT,
+        format: COVERAGE_FORMAT,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      page.samples = this.device.createTexture({
+        label: `Fill Coverage Samples ${index}`,
+        size: [this.width, this.height, 1],
+        format: SAMPLES_FORMAT,
         usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
       });
       page.view = page.texture.createView();
+      page.samplesView = page.samples.createView();
       page.group = null;
       page.stale = true;
     }

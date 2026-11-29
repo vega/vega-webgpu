@@ -1,4 +1,5 @@
 import { TO_NDC, UNIT_QUAD, fragmentTail, uniformBlock } from './common.js';
+import { COVERAGE_AT } from './fillCoverage.js';
 import { GRADIENT_BLOCK } from './gradient.js';
 
 /**
@@ -11,24 +12,27 @@ import { GRADIENT_BLOCK } from './gradient.js';
  * composited once, and two items that share an edge each bring their own
  * partial coverage to it, which is the seam canvas leaves there.
  *
- * Clamping a summed winding is exact while a pixel sees one sign of it and at
- * most one turn. Where two contours of an item cross or overlap inside a pixel
- * it is not: the part they share counts twice, and opposite windings cancel.
- * `sampled` is for the fills that cannot rule that out. It reads a page that
- * counts the winding at four sample points, one to a channel, and covers the
- * pixel by how many of them are inside.
+ * The page holds the area the edges sum to and the winding at four sample
+ * points, and coverageAt picks between them, see shaders/fillCoverage.ts.
+ * `samplesOnly` reads the samples alone, for a mark made of contours that
+ * overlap everywhere, which a trail is. Near its outline a pixel can take
+ * the edges of dozens of them without a sample seeing more than one, and the
+ * summed area then covers it more than once over.
  *
  * The box is in whole device pixels, so the quad covers every sample of every
  * pixel it touches and the coverage is read by whole texel at the pixel. An
  * item the atlas holds turned is read with its two axes swapped.
  */
-function coverShader(blend: string, gradient: boolean, sampled: boolean): string {
+function coverShader(blend: string, gradient: boolean, samplesOnly: boolean): string {
   return `
 ${uniformBlock()}
 
 ${gradient ? GRADIENT_BLOCK : ''}
 
 @group(${gradient ? 2 : 1}) @binding(0) var coverage: texture_2d<f32>;
+@group(${gradient ? 2 : 1}) @binding(1) var coverageSamples: texture_2d<f32>;
+
+${COVERAGE_AT}
 
 ${TO_NDC}
 
@@ -66,10 +70,10 @@ fn covered(in: VertexOutput) -> f32 {
     let local = in.pos.xy - in.origin.xy;
     let texel = vec2<i32>(in.origin.zw + select(local, local.yx, in.turned > 0.5));
 ${
-  sampled
-    ? `    let inside = step(vec4<f32>(0.5), abs(textureLoad(coverage, texel, 0)));
-    return (inside.x + inside.y + inside.z + inside.w) / 4.0;`
-    : `    return min(abs(textureLoad(coverage, texel, 0).r), 1.0);`
+  samplesOnly
+    ? `    let inside = step(vec4<f32>(0.5), abs(textureLoad(coverageSamples, texel, 0)));
+    return dot(inside, vec4<f32>(0.25));`
+    : `    return coverageAt(textureLoad(coverage, texel, 0).r, textureLoad(coverageSamples, texel, 0));`
 }
 }
 
@@ -86,7 +90,7 @@ ${fragmentTail(blend)}
 `;
 }
 
-/** A fill in the one colour its instance carries. `samples` as the variant reads a sampled page. */
+/** A fill in the one colour its instance carries. `samples` as the variant reads the samples alone. */
 export const fillCoverShader = (blend: string, variant?: string): string =>
   coverShader(blend, false, variant === 'samples');
 

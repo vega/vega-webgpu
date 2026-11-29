@@ -8,6 +8,7 @@ import {
   KIND_ROUND_JOIN,
 } from '../util/join.js';
 import { SEGMENT_NORMAL, TO_NDC, UNIT_QUAD, fragmentTail, uniformBlock } from './common.js';
+import { COVERAGE_AT } from './fillCoverage.js';
 import { GRADIENT_BLOCK } from './gradient.js';
 
 /**
@@ -293,6 +294,7 @@ fn main_fragment_mask(in: VertexOutput) -> @location(0) vec4<f32> {
 
 /** The rows a cover instance is looked up in, and the page its coverage is on. */
 const COVER_ROWS = `@group(1) @binding(0) var coverage: texture_2d<f32>;
+@group(1) @binding(1) var coverageSamples: texture_2d<f32>;
 
 // One fill, as FillAtlas.writeCover lays it out and padded to four vectors.
 struct CoverRow {
@@ -326,9 +328,11 @@ fn coverVertex(row: CoverRow, vertexIndex: u32) -> VertexOutput {
     return out;
 }
 
+${COVERAGE_AT}
+
 fn covered(in: VertexOutput) -> f32 {
     let local = in.pos.xy - in.join_start.xy;
     let texel = vec2<i32>(in.join_start.zw + select(local, local.yx, in.join_end.x > 0.5));
-    return min(abs(textureLoad(coverage, texel, 0).r), 1.0);
+    return coverageAt(textureLoad(coverage, texel, 0).r, textureLoad(coverageSamples, texel, 0));
 }
 `;

@@ -866,22 +866,20 @@ export default class WebGPURenderer extends Renderer {
   }
 
   /**
-   * Where the frame's fills get their coverage from, see util/fillAtlas.ts.
-   * One for the fills that sum area and one for those that count samples, each
-   * made by the first frame that fills that way. They live as long as the
+   * Where the frame's fills get their coverage from, see util/fillAtlas.ts,
+   * made by the first frame that fills anything. It lives as long as the
    * device, so a frame that fills what the last one filled finds its pages
    * still drawn.
    */
-  fillAtlas(device: GPUDevice, sampled = false): FillAtlas {
+  fillAtlas(device: GPUDevice): FillAtlas {
     const ctx = this._ctx;
     if (!ctx) {
       throw new Error('[vega-webgpu] Cannot create the fill atlas before initialization.');
     }
-    const slot = sampled ? 1 : 0;
-    let atlas = this._fills[slot];
+    let atlas = this._fills[0];
     if (atlas?.device !== device) {
-      atlas = new FillAtlas(ctx, device, sampled);
-      this._fills[slot] = atlas;
+      atlas = new FillAtlas(ctx, device);
+      this._fills[0] = atlas;
       // made in the middle of a frame, by the first mark that fills
       this.beginFills(atlas);
     }

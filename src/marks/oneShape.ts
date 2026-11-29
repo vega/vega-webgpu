@@ -35,10 +35,10 @@ interface OneShapeMark {
    * is a single contour. An area interpolated as a trail is drawn as one, so
    * it counts whatever the mark says.
    *
-   * The fill then takes its coverage from sample points, see `fillResources`.
-   * The stroke is resolved through a coverage mask before it is composited,
-   * since two antialiased fringes land on the same pixel where canvas fills
-   * the union of the bands once.
+   * The fill then reads the winding at sample points alone, see
+   * shaders/fillCover.ts. The stroke is resolved through a coverage mask before
+   * it is composited, since two antialiased fringes land on the same pixel
+   * where canvas fills the union of the bands once.
    */
   overlapping: boolean;
 }
@@ -73,7 +73,7 @@ export function oneShapeMark({ type, name, shapeOf, overlapping }: OneShapeMark)
     if (hasFill(item)) {
       const fillTarget = targetOf(ctx, device, name, res, res.bufferManager);
       const filled = { shape: fillShape(shapeGeom), x: 0, y: 0, colour: fill.colour };
-      enqueueFills(fillTarget, fillOrigin(vb), [filled], fill.ramp, blend, res.sampled);
+      enqueueFills(fillTarget, fillOrigin(vb), [filled], fill.ramp, blend);
     }
 
     // After the fill, which is the order canvas paints them in.

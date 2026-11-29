@@ -401,11 +401,9 @@ export function enqueueDraw(
  * - `composite`: a layer folded back into the frame, with the blend already
  *   evaluated in the shader.
  * - `fill-coverage`: the edges of the frame's fills, summed into a page of
- *   the fill atlas.
- * - `fill-samples`: the same into a page that counts winding at sample
- *   points, for a fill whose contours overlap.
+ *   the fill atlas, as area and as winding at sample points.
  */
-export type PipelineTarget = 'frame' | 'clip-mask' | 'stroke-mask' | 'composite' | 'fill-coverage' | 'fill-samples';
+export type PipelineTarget = 'frame' | 'clip-mask' | 'stroke-mask' | 'composite' | 'fill-coverage';
 
 /** How a pipeline for `target` is built, given the blend it was asked for. */
 function targetState(
@@ -418,6 +416,8 @@ function targetState(
   state: GPUBlendState;
   shaderBlend: string;
   record: (pipeline: GPURenderPipeline) => void;
+  /** Targets past the first, for a pass that draws into more than one. */
+  more?: GPUColorTargetState[];
 } {
   const none = () => {};
   switch (target) {
@@ -450,9 +450,14 @@ function targetState(
         record: none,
       };
     case 'fill-coverage':
-      return { format: COVERAGE_FORMAT, samples: 1, state: SUM, shaderBlend: 'normal', record: none };
-    case 'fill-samples':
-      return { format: SAMPLES_FORMAT, samples: 1, state: SUM, shaderBlend: 'normal', record: none };
+      return {
+        format: COVERAGE_FORMAT,
+        samples: 1,
+        state: SUM,
+        shaderBlend: 'normal',
+        record: none,
+        more: [{ format: SAMPLES_FORMAT, blend: SUM }],
+      };
   }
 }
 
@@ -484,7 +489,7 @@ export function markPipeline(
   if (cached) {
     return cached;
   }
-  const { format, samples, state, shaderBlend, record } = targetState(ctx, target, blend);
+  const { format, samples, state, shaderBlend, record, more } = targetState(ctx, target, blend);
   const pipeline = createRenderPipeline(
     label,
     device,
@@ -495,6 +500,7 @@ export function markPipeline(
     vertexManager.getBuffers(),
     state,
     fragmentEntryPoint,
+    more,
   );
   record(pipeline);
   ctx._pipelineCache[key] = pipeline;
@@ -519,8 +525,6 @@ export function dashPatternOf(item: { strokeDash?: number[] | null }): number[] 
 export interface FillResources {
   device: GPUDevice;
   bufferManager: BufferManager;
-  /** Whether the fill takes its coverage from sample points, see `fillResources`. */
-  sampled: boolean;
   /** The fill, one pipeline per blend mode. */
   pipelineFor: (blend: string) => GPURenderPipeline;
   /** The same, taking the colour from a ramp. */
@@ -529,14 +533,8 @@ export interface FillResources {
 }
 
 /**
- * `sampled` is for a mark whose contours may cross or overlap each other. A
- * trail's do at every joint, since vega writes one closed contour per segment,
- * and a path anyone can write may. The atlas sums the area each contour
- * covers, and that is the fill everywhere but in a pixel two of them cover
- * part of each: there the part they share is counted twice, or cancels where
- * they are wound against each other. A sampled fill counts the winding at
- * sample points instead, which is right whatever overlaps, in quarters of a
- * pixel.
+ * `samplesOnly` paints from the winding at sample points alone, for a mark
+ * whose contours overlap everywhere, see shaders/fillCover.ts.
  */
 export function fillResources(
   ctx: GPUVegaCanvasContext,
@@ -544,16 +542,15 @@ export function fillResources(
   vb: Bounds,
   name: string,
   outlineName = `${name}Dash`,
-  sampled = false,
+  samplesOnly = false,
 ): FillResources {
   const bufferManager = new BufferManager(device, name);
   // box, where it starts on the canvas and on the page, colour, turned
   const vertexManager = new VertexBufferManager([], ['float32x4', 'float32x4', 'float32x4', 'float32']);
-  const variant = sampled ? ':samples' : '';
+  const variant = samplesOnly ? ':samples' : '';
   return {
     device,
     bufferManager,
-    sampled,
     pipelineFor: blendPipelines(ctx, device, name, `FillCover${variant}`, vertexManager),
     gradientPipelineFor: blendPipelines(ctx, device, `${name}Gradient`, `FillCoverGradient${variant}`, vertexManager),
     outline: outlinePipelines(ctx, device, outlineName),
@@ -742,7 +739,7 @@ export const MASK_FORMAT: GPUTextureFormat = 'r8unorm';
  */
 export const COVERAGE_FORMAT: GPUTextureFormat = 'r16float';
 
-/** The same for a page that counts winding at sample points, one count to a channel. */
+/** What the same page counts the winding at sample points in, one sample to a channel. */
 export const SAMPLES_FORMAT: GPUTextureFormat = 'rgba16float';
 
 /** Edges drawn into the fill atlas add up, each with its own sign. */
