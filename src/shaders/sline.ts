@@ -8,7 +8,7 @@ import {
   KIND_ROUND_JOIN,
 } from '../util/join.js';
 import { SEGMENT_NORMAL, TO_NDC, UNIT_QUAD, fragmentTail, uniformBlock } from './common.js';
-import { COVERAGE_AT } from './fillCoverage.js';
+import { COVERAGE_READ } from './fillCoverage.js';
 import { GRADIENT_BLOCK } from './gradient.js';
 
 /**
@@ -328,11 +328,11 @@ fn coverVertex(row: CoverRow, vertexIndex: u32) -> VertexOutput {
     return out;
 }
 
-${COVERAGE_AT}
+${COVERAGE_READ}
 
 fn covered(in: VertexOutput) -> f32 {
     let local = in.pos.xy - in.join_start.xy;
     let texel = vec2<i32>(in.join_start.zw + select(local, local.yx, in.join_end.x > 0.5));
-    return coverageAt(textureLoad(coverage, texel, 0).r, textureLoad(coverageSamples, texel, 0));
+    return coverageRead(texel);
 }
 `;

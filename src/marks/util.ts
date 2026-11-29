@@ -734,10 +734,10 @@ export const MASK_FORMAT: GPUTextureFormat = 'r8unorm';
 
 /**
  * What a page of the fill atlas holds: the winding each pixel adds up to,
- * signed, and past one where contours overlap. 16 bit floats are the widest
- * that blend on every device.
+ * signed, and past one where contours overlap, and how many edges pass
+ * through the pixel. 16 bit floats are the widest that blend on every device.
  */
-export const COVERAGE_FORMAT: GPUTextureFormat = 'r16float';
+export const COVERAGE_FORMAT: GPUTextureFormat = 'rg16float';
 
 /** What the same page counts the winding at sample points in, one sample to a channel. */
 export const SAMPLES_FORMAT: GPUTextureFormat = 'rgba16float';

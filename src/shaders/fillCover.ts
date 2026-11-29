@@ -1,5 +1,5 @@
 import { TO_NDC, UNIT_QUAD, fragmentTail, uniformBlock } from './common.js';
-import { COVERAGE_AT } from './fillCoverage.js';
+import { COVERAGE_READ } from './fillCoverage.js';
 import { GRADIENT_BLOCK } from './gradient.js';
 
 /**
@@ -32,7 +32,7 @@ ${gradient ? GRADIENT_BLOCK : ''}
 @group(${gradient ? 2 : 1}) @binding(0) var coverage: texture_2d<f32>;
 @group(${gradient ? 2 : 1}) @binding(1) var coverageSamples: texture_2d<f32>;
 
-${COVERAGE_AT}
+${COVERAGE_READ}
 
 ${TO_NDC}
 
@@ -73,7 +73,7 @@ ${
   samplesOnly
     ? `    let inside = step(vec4<f32>(0.5), abs(textureLoad(coverageSamples, texel, 0)));
     return dot(inside, vec4<f32>(0.25));`
-    : `    return coverageAt(textureLoad(coverage, texel, 0).r, textureLoad(coverageSamples, texel, 0));`
+    : `    return coverageRead(texel);`
 }
 }
 
