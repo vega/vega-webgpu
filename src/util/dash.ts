@@ -61,7 +61,7 @@ export function dashPolyline(points: readonly Point[], dash: Dash): Point[][] {
   for (let i = 0; i < points.length - 1; i++) {
     const [x1, y1] = points[i];
     const [x2, y2] = points[i + 1];
-    let length = Math.hypot(x2 - x1, y2 - y1);
+    let length = Math.sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1));
     if (length === 0) {
       continue;
     }
