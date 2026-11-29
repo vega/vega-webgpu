@@ -36,8 +36,6 @@ export function hasFill(item: FillStyle & { opacity?: number }): boolean {
  * The draw reads one page, so a run that crosses onto the next page is split
  * there. Where the atlas had to start over, the pass that fills it again is
  * queued ahead of the first draw that reads the new contents.
- *
- * `sampled` has to be what the target's pipelines were built with.
  */
 export function enqueueFills(
   target: DrawTarget,
@@ -45,10 +43,9 @@ export function enqueueFills(
   fills: readonly Fill[],
   ramp: Ramp | null,
   blend: string,
-  sampled = false,
 ): void {
   const { ctx, device } = target;
-  const atlas = ctx._renderer.fillAtlas(device, sampled);
+  const atlas = ctx._renderer.fillAtlas(device);
   const placed = atlas.placed;
   const rows = instanceScratch(fills.length * COVER_STRIDE);
   let count = 0;

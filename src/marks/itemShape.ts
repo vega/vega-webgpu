@@ -45,12 +45,6 @@ interface ItemShapeMark<T> {
    * own shape changing.
    */
   cached?: boolean;
-  /**
-   * Whether an item's contours may cross or overlap each other, which a path
-   * anyone can write may and an arc does not. The fill then takes its coverage
-   * from sample points, see `fillResources`.
-   */
-  overlapping?: boolean;
 }
 
 interface Resources extends FillResources {
@@ -72,7 +66,6 @@ export function itemShapeMark<T extends SceneItem & FillStyle & StrokeStyle>({
   shapeOf,
   transformOf,
   cached,
-  overlapping,
 }: ItemShapeMark<T>): MarkModule {
   function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene, vb: Bounds): void {
     const items = markItems<T>(scene);
@@ -81,7 +74,7 @@ export function itemShapeMark<T extends SceneItem & FillStyle & StrokeStyle>({
     }
 
     const res = getMarkResources<Resources>(ctx, type, device, vb, () => ({
-      ...fillResources(ctx, device, vb, name, undefined, overlapping),
+      ...fillResources(ctx, device, vb, name),
       cache: geometryCache(),
     }));
     const fillTarget = targetOf(ctx, device, name, res, res.bufferManager);
@@ -94,7 +87,7 @@ export function itemShapeMark<T extends SceneItem & FillStyle & StrokeStyle>({
     // of a network are paths with no fill, and as a draw each they were a
     // buffer, a bind group and a draw call per link and frame.
     const fills = new DrawRun<Fill>(ctx._opaqueBackdrop, (run, blend) => {
-      enqueueFills(fillTarget, origin, run, null, blend, res.sampled);
+      enqueueFills(fillTarget, origin, run, null, blend);
     });
     const outlines = new DrawRun<Float32Array>(ctx._opaqueBackdrop, (chunks, blend) => {
       const data = joinChunks(chunks);
@@ -128,7 +121,7 @@ export function itemShapeMark<T extends SceneItem & FillStyle & StrokeStyle>({
         outlines.flush();
         if (fill.ramp) {
           fills.flush();
-          enqueueFills(fillTarget, origin, [filled], fill.ramp, blend, res.sampled);
+          enqueueFills(fillTarget, origin, [filled], fill.ramp, blend);
         } else {
           fills.add(filled, blend);
         }

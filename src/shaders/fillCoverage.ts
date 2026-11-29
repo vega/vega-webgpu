@@ -23,10 +23,11 @@ import { UNIT_QUAD } from './common.js';
  * Summed area is the nonzero fill only while a pixel sees one sign of winding
  * and no more than one turn of it. Two contours that each cover part of a
  * pixel count the part they share twice, and two wound opposite ways cancel
- * there. The second fragment entry is for a fill that cannot rule those out:
- * it counts the winding at four sample points instead, one to a channel, so
- * each point is inside or outside whatever overlaps there. A 16 bit float
- * counts exactly to 2048 and stays there, which is still inside.
+ * there: an area whose upper and lower lines cross came out with a clear line
+ * down every vertical edge where they did. So the same pass also counts the
+ * winding at four sample points, one to a channel of a second target, and
+ * the cover reads that where the samples show what the sum cannot hold. A
+ * 16 bit float counts exactly to 2048 and stays there, which is still inside.
  *
  * The rows an edge spans are the page's rows. An item whose edges run mostly
  * up and down is put on the page turned, so its tall edges lie along the rows
@@ -100,8 +101,23 @@ fn leftOf(lo: f32, hi: f32) -> f32 {
     return (clampedIntegral(hi) - clampedIntegral(lo)) / width;
 }
 
+// 1 where a sample point of the pixel is level with the edge and left of it
+fn sampleLeftOf(a: vec2<f32>, b: vec2<f32>, slope: f32, point: vec2<f32>) -> f32 {
+    if point.y < a.y || point.y >= b.y {
+        return 0.0;
+    }
+    return select(0.0, 1.0, point.x < a.x + slope * (point.y - a.y));
+}
+
+struct Coverage {
+    // the signed area of the pixel left of the edge, in the row it spans
+    @location(0) area: vec4<f32>,
+    // the winding the edge adds at each of four sample points
+    @location(1) samples: vec4<f32>,
+}
+
 @fragment
-fn main_fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+fn main_fragment(in: VertexOutput) -> Coverage {
     let pixel = floor(in.pos.xy);
     var a = in.edge.xy;
     var b = in.edge.zw;
@@ -115,46 +131,43 @@ fn main_fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let ya = max(a.y, pixel.y);
     let yb = min(b.y, pixel.y + 1.0);
     let height = yb - ya;
+    // a sample point is level with the edge only where some of it is in the row
     if height <= 0.0 {
         discard;
     }
     let slope = (b.x - a.x) / (b.y - a.y);
     let xa = a.x + slope * (ya - a.y) - pixel.x;
     let xb = a.x + slope * (yb - a.y) - pixel.x;
-    let cover = leftOf(min(xa, xb), max(xa, xb));
-    return vec4<f32>(winding * height * cover, 0.0, 0.0, 0.0);
-}
-
-// 1 where a sample point of the pixel is level with the edge and left of it
-fn sampleLeftOf(a: vec2<f32>, b: vec2<f32>, slope: f32, point: vec2<f32>) -> f32 {
-    if point.y < a.y || point.y >= b.y {
-        return 0.0;
-    }
-    return select(0.0, 1.0, point.x < a.x + slope * (point.y - a.y));
-}
-
-@fragment
-fn main_fragment_samples(in: VertexOutput) -> @location(0) vec4<f32> {
-    let pixel = floor(in.pos.xy);
-    var a = in.edge.xy;
-    var b = in.edge.zw;
-    var winding = 1.0;
-    if a.y > b.y {
-        let swap = a;
-        a = b;
-        b = swap;
-        winding = -1.0;
-    }
-    if b.y <= a.y {
-        discard;
-    }
-    let slope = (b.x - a.x) / (b.y - a.y);
+    var out: Coverage;
+    out.area = vec4<f32>(winding * height * leftOf(min(xa, xb), max(xa, xb)), 0.0, 0.0, 0.0);
     // eighths of a pixel, the pattern four sample antialiasing uses
-    return winding * vec4<f32>(
+    out.samples = winding * vec4<f32>(
         sampleLeftOf(a, b, slope, pixel + vec2<f32>(0.375, 0.125)),
         sampleLeftOf(a, b, slope, pixel + vec2<f32>(0.875, 0.375)),
         sampleLeftOf(a, b, slope, pixel + vec2<f32>(0.125, 0.625)),
         sampleLeftOf(a, b, slope, pixel + vec2<f32>(0.625, 0.875)),
     );
+    return out;
 }
 `;
+
+/**
+ * How much of a pixel a fill covers, from what the coverage pass keeps for it:
+ * the area its edges sum to, and the winding at four sample points.
+ *
+ * The area is exact and is what canvas fills with, as long as the pixel sees
+ * one sign of winding and at most one turn. A sample wound more than once, or
+ * samples wound both ways, say it does not, and there the samples are what is
+ * right: each one inside or outside whatever overlaps there, in quarter steps.
+ * A crossing small enough to miss every sample keeps the area, which is off by
+ * less than the sample spacing would show.
+ */
+export const COVERAGE_AT = `fn coverageAt(area: f32, samples: vec4<f32>) -> f32 {
+    let most = max(max(samples.x, samples.y), max(samples.z, samples.w));
+    let least = min(min(samples.x, samples.y), min(samples.z, samples.w));
+    if most > 1.5 || least < -1.5 || (most > 0.5 && least < -0.5) {
+        let inside = step(vec4<f32>(0.5), abs(samples));
+        return dot(inside, vec4<f32>(0.25));
+    }
+    return min(abs(area), 1.0);
+}`;

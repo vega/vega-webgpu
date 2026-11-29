@@ -91,7 +91,7 @@ function groupEntries(name: GroupName): GPUBindGroupLayoutEntry[] {
     case 'composite':
       return [loaded(0), loaded(1)];
     case 'coverage':
-      return [loaded(0)];
+      return [loaded(0), loaded(1)];
     case 'page':
       return [uniform(0)];
     case 'covers':
@@ -161,6 +161,7 @@ export function createRenderPipeline(
   buffers: GPUVertexBufferLayout[],
   blend: GPUBlendState,
   fragmentEntryPoint = 'main_fragment',
+  more: GPUColorTargetState[] = [],
 ): GPURenderPipeline {
   return device.createRenderPipeline({
     label: `${name} Render Pipeline`,
@@ -173,7 +174,7 @@ export function createRenderPipeline(
     fragment: {
       module: shader,
       entryPoint: fragmentEntryPoint,
-      targets: [{ format, blend }],
+      targets: [{ format, blend }, ...more],
     },
     primitive: {
       topology: 'triangle-list',
