@@ -2,7 +2,7 @@ import type { Bounds } from 'vega-scenegraph';
 import type { GPUVegaCanvasContext, GPUVegaScene } from '../types/context.js';
 import type { PathGeometry } from '../types/geometry.js';
 import type { SceneShapeItem } from '../types/scene.js';
-import { shape } from '../path/shapes.js';
+import { ShapeTracer } from '../path/shapes.js';
 import { fillShape, type FillShape } from '../path/fillShape.js';
 import { itemTurn } from '../path/geometryForItem.js';
 import { blendKey, needsBackdrop } from '../util/blend.js';
@@ -42,8 +42,11 @@ const COVER_ROW = 16;
 
 /** What a cached shape keeps beside its fill, for the outline. */
 interface ShapeOutline {
-  /** Contours the outline is built from, so a hit never re-runs the shape generator. */
-  lines: Point[][];
+  /**
+   * What the outline is built from, so a hit never re-runs the shape generator.
+   * Its `lines` are only made for an item that is stroked.
+   */
+  geom: PathGeometry;
   /** What the outline is cut and ended by, which the fill geometry says nothing about. */
   outline: string;
   stroke: RGBA;
@@ -102,7 +105,7 @@ interface Part {
   item: SceneShapeItem;
   blend: string;
   shape: FillShape;
-  lines: Point[][];
+  geom: PathGeometry;
   kept: ShapeOutline | null;
   fill: Paint;
   stroke: Paint;
@@ -165,44 +168,49 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
   let stands = true;
   let instances = 0;
   let rows = 0;
-  for (const item of items) {
-    const blend = blendKey(item.blend);
-    const fill = paintOf(item.fill, item.opacity, item.fillOpacity, item.bounds);
-    const stroke = paintOf(item.stroke, item.opacity, item.strokeOpacity, item.bounds);
-    let shapeGeom: PathGeometry | null = null;
-    const geom = () => (shapeGeom ??= shape(ctx, item));
-    const filled = hasFill(item);
-    const [traced, lines, unchanged, kept] = tracedShape(res, item, stroke, filled, useCache, geom);
+  const tracer = new ShapeTracer(ctx);
+  try {
+    for (const item of items) {
+      const blend = blendKey(item.blend);
+      const fill = paintOf(item.fill, item.opacity, item.fillOpacity, item.bounds);
+      const stroke = paintOf(item.stroke, item.opacity, item.strokeOpacity, item.bounds);
+      let shapeGeom: PathGeometry | null = null;
+      const geom = () => (shapeGeom ??= tracer.trace(item));
+      const filled = hasFill(item);
+      const [traced, outlineGeom, unchanged, kept] = tracedShape(res, item, stroke, filled, useCache, geom);
 
-    // One draw per item, see needsBackdrop.
-    const layered = needsBackdrop(blend, ctx._opaqueBackdrop);
-    const covered = filled && !fill.ramp && !layered;
-    const stroked = !stroke.ramp && !layered;
-    const inPlace =
-      kept !== null &&
-      kept.at === instances &&
-      kept.covered === covered &&
-      kept.stroked === stroked &&
-      (unchanged || !stroked);
-    stands &&= inPlace;
-    const count = inPlace ? kept.count : 0;
-    instances += count;
-    if (covered) {
-      rows++;
+      // One draw per item, see needsBackdrop.
+      const layered = needsBackdrop(blend, ctx._opaqueBackdrop);
+      const covered = filled && !fill.ramp && !layered;
+      const stroked = !stroke.ramp && !layered;
+      const inPlace =
+        kept !== null &&
+        kept.at === instances &&
+        kept.covered === covered &&
+        kept.stroked === stroked &&
+        (unchanged || !stroked);
+      stands &&= inPlace;
+      const count = inPlace ? kept.count : 0;
+      instances += count;
+      if (covered) {
+        rows++;
+      }
+      parts.push({
+        item,
+        blend,
+        shape: traced,
+        geom: outlineGeom,
+        kept,
+        fill,
+        stroke,
+        covered,
+        ownFill: filled && !covered,
+        stroked,
+        count,
+      });
     }
-    parts.push({
-      item,
-      blend,
-      shape: traced,
-      lines,
-      kept,
-      fill,
-      stroke,
-      covered,
-      ownFill: filled && !covered,
-      stroked,
-      count,
-    });
+  } finally {
+    tracer.done();
   }
 
   const state = heldPaint(res, scene);
@@ -291,7 +299,7 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
     if (!part.stroked) {
       // A ramp is per item and brings its own bind group, and a layered blend
       // meets the frame alone, so neither outline can be in the held buffer.
-      const own = stroke.colour[3] > 0 ? outlineInstances(item, part.lines, stroke.colour) : null;
+      const own = stroke.colour[3] > 0 ? outlineInstances(item, part.geom, stroke.colour) : null;
       if (own) {
         flush();
         enqueueOutline(outlineTarget, own, stroke.ramp, blend);
@@ -332,11 +340,11 @@ function keepRow(rows: Float32Array, row: number, values: Float32Array): boolean
  * splits each contour into its drawn runs first, which is the only way a shape
  * can carry one: its stroke is an extruded ribbon everywhere else.
  */
-function pushOutline(out: InstanceBuffer, item: SceneShapeItem, lines: Point[][]): void {
+function pushOutline(out: InstanceBuffer, item: SceneShapeItem, geom: PathGeometry): void {
   const width = item.strokeWidth ?? 1;
   const color = Color.from(item.stroke, item.opacity, item.strokeOpacity);
-  const runs = outlineRuns(item, lines);
-  if (!runs || color[3] <= 0) {
+  const runs = color[3] > 0 ? outlineRuns(item, geom) : null;
+  if (!runs) {
     return;
   }
   const needed = segmentCount(runs) * SEGMENT_STRIDE;
@@ -352,17 +360,17 @@ function pushOutline(out: InstanceBuffer, item: SceneShapeItem, lines: Point[][]
  * said. A geo shape has nothing to place, so a choropleth's contours are not
  * copied.
  */
-function outlineRuns(item: SceneShapeItem, lines: Point[][]): readonly (readonly Point[])[] | null {
+function outlineRuns(item: SceneShapeItem, geom: PathGeometry): readonly (readonly Point[])[] | null {
   if (!item.stroke || (item.strokeWidth ?? 1) <= 0) {
     return null;
   }
-  const runs = strokeRuns(lines, item, { dx: item.x || 0, dy: item.y || 0, angle: itemTurn(item) });
+  const runs = strokeRuns(geom.lines, item, { dx: item.x || 0, dy: item.y || 0, angle: itemTurn(item) });
   return segmentCount(runs) === 0 ? null : runs;
 }
 
 /** The same runs as their own instance buffer, for an outline drawn on its own. */
-function outlineInstances(item: SceneShapeItem, lines: Point[][], color: RGBA): Float32Array | null {
-  const runs = outlineRuns(item, lines);
+function outlineInstances(item: SceneShapeItem, geom: PathGeometry, color: RGBA): Float32Array | null {
+  const runs = outlineRuns(item, geom);
   if (!runs) {
     return null;
   }
@@ -419,7 +427,7 @@ function heldBuffer(
       out.length = writeCoverInstance(out.reserve(SEGMENT_STRIDE), out.length, row++);
     }
     if (part.stroked) {
-      pushOutline(out, part.item, part.lines);
+      pushOutline(out, part.item, part.geom);
     }
     part.count = (out.length - start) / SEGMENT_STRIDE;
     const kept = part.kept;
@@ -518,7 +526,7 @@ function tracedShape(
   filled: boolean,
   useCache: boolean,
   geom: () => PathGeometry,
-): [shape: FillShape, lines: Point[][], unchanged: boolean, kept: ShapeOutline | null] {
+): [shape: FillShape, geom: PathGeometry, unchanged: boolean, kept: ShapeOutline | null] {
   const stroke = strokePaint.colour;
   const strokeIsGradient = strokePaint.ramp !== null;
 
@@ -535,7 +543,7 @@ function tracedShape(
     kept.outline = outline;
     kept.stroke = stroke;
     kept.strokeIsGradient = strokeIsGradient;
-    return [entry.shape, kept.lines, unchanged, kept];
+    return [entry.shape, kept.geom, unchanged, kept];
   }
 
   const shapeGeom = geom();
@@ -544,10 +552,10 @@ function tracedShape(
   const traced = filled ? fillShape(shapeGeom, { angle: itemTurn(item), scaleX: 1, scaleY: 1 }) : NO_FILL;
 
   if (!useCache) {
-    return [traced, shapeGeom.lines, false, null];
+    return [traced, shapeGeom, false, null];
   }
   const kept: ShapeOutline = {
-    lines: shapeGeom.lines,
+    geom: shapeGeom,
     outline,
     stroke,
     strokeIsGradient,
@@ -557,7 +565,7 @@ function tracedShape(
     stroked: false,
   };
   cacheFill(res.cache, item, item, traced, kept);
-  return [traced, shapeGeom.lines, false, kept];
+  return [traced, shapeGeom, false, kept];
 }
 
 export default { draw } satisfies MarkModule;
