@@ -56,6 +56,9 @@ function reserve(run: EdgeRun, floats: number): void {
   run.edges = grown;
 }
 
+/** Where Page.fit put the last box. */
+const fitted = { x: 0, y: 0 };
+
 /**
  * One texture of the atlas, the rows items are packed into, and the edges the
  * frame's first pass draws into it.
@@ -133,9 +136,11 @@ class Page implements EdgeRun {
         }
       }
     }
-    const at = { x: shelf.x, y: shelf.y };
+    // one object for every box, read before the next is placed
+    fitted.x = shelf.x;
+    fitted.y = shelf.y;
     shelf.x += w;
-    return at;
+    return fitted;
   }
 
   /**
@@ -218,6 +223,9 @@ export class FillAtlas {
   private width = 0;
   private height = 0;
   private canvas: [number, number] = [0, 0];
+  /** The clip the last item was cut by, and what it came to on the canvas, since a mark's items share one. */
+  private clip: ClipRect | undefined;
+  private clipBox: ClipRect | null = null;
   private scaleX = 1;
   private scaleY = 1;
   private batch = 0;
@@ -243,6 +251,7 @@ export class FillAtlas {
       this.height = height;
     }
     this.canvas = [canvasWidth, canvasHeight];
+    this.clip = undefined;
     // what the rasterizer scales by, which is not the pixel ratio where the
     // canvas rounded its size
     this.scaleX = resolution[0] > 0 ? canvasWidth / resolution[0] : 1;
@@ -289,7 +298,11 @@ export class FillAtlas {
     let cr = this.canvas[0];
     let cb = this.canvas[1];
     if (clip) {
-      const box = clampClip(clip, this.canvas);
+      if (clip !== this.clip) {
+        this.clip = clip;
+        this.clipBox = clampClip(clip, this.canvas);
+      }
+      const box = this.clipBox;
       if (!box) {
         return false;
       }
