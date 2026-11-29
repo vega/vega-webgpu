@@ -4,9 +4,9 @@ import { warnOnce } from './warn.js';
 
 export type RGBA = [r: number, g: number, b: number, a: number];
 
-const TRANSPARENT: RGBA = [0, 0, 0, 0];
+const TRANSPARENT = Object.freeze([0, 0, 0, 0]) as RGBA;
 /** Drawn for a gradient on an item without bounds, which has nothing to map the ramp onto. */
-const GRADIENT_FALLBACK: RGBA = [0.5, 1.0, 1.0, 1.0];
+const GRADIENT_FALLBACK = Object.freeze([0.5, 1.0, 1.0, 1.0]) as RGBA;
 
 export function isGradient(value: SceneColor | null | undefined): value is SceneGradient {
   return typeof value === 'object' && value !== null && ('gradient' in value || 'id' in value);
@@ -98,7 +98,8 @@ export class Color {
     }
     let rgba = Color.cache[value];
     if (rgba === undefined) {
-      rgba = parse(value);
+      // frozen, since `from` hands it out as it is
+      rgba = Object.freeze(parse(value)) as RGBA;
       Color.cache[value] = rgba;
     }
     return rgba;
@@ -107,10 +108,19 @@ export class Color {
   /**
    * A scenegraph colour as normalized rgba, with the item's opacity and its
    * fill or stroke opacity applied. Unset becomes transparent.
+   *
+   * At full opacity it is the parsed colour itself, frozen and shared, where a
+   * new array was made every time. A mark asks for a fill and a stroke for each
+   * of its items on every frame, which on a hovered map of three thousand
+   * counties was most of what a frame threw away.
    */
   static from(value: SceneColor | null | undefined, opacity = 1.0, fsOpacity = 1.0): RGBA {
-    const [r, g, b, a] = Color.resolve(value);
-    return [r, g, b, a * opacity * fsOpacity];
+    const rgba = Color.resolve(value);
+    const scale = opacity * fsOpacity;
+    if (scale === 1) {
+      return rgba;
+    }
+    return [rgba[0], rgba[1], rgba[2], rgba[3] * scale];
   }
 
   /**
