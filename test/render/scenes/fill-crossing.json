@@ -1,0 +1,156 @@
+{
+  "description": "Fills whose own contours cross: areas whose upper and lower lines change places at every other point, drawn step, basis, monotone and linear, and one horizontal step, with every step on a half pixel at one ratio or the other, plus two paths and a shape made of loops wound against each other that share a vertical edge between pixels. Summed area cancels where two windings meet in one pixel, which left a clear line down every such edge where canvas fills it solid. The coverage pass counts the winding at sample points as well, and the fill reads those there.",
+  "width": 500,
+  "height": 250,
+  "origin": [0, 0],
+  "scene": {
+    "marktype": "group",
+    "name": "root",
+    "role": "frame",
+    "interactive": true,
+    "clip": false,
+    "items": [
+      {
+        "items": [
+          {
+            "marktype": "area",
+            "role": "mark",
+            "interactive": true,
+            "clip": false,
+            "items": [
+              { "x": 20, "y": 33, "height": 14, "fill": "#1f3b73", "interpolate": "step", "orient": "vertical" },
+              { "x": 35, "y": 50.2, "height": -20.4 },
+              { "x": 50, "y": 26.6, "height": 26.8 },
+              { "x": 65, "y": 47, "height": -14 },
+              { "x": 80, "y": 29.8, "height": 20.4 },
+              { "x": 95, "y": 53.4, "height": -26.8 },
+              { "x": 110, "y": 33, "height": 14 },
+              { "x": 125, "y": 50.2, "height": -20.4 },
+              { "x": 140, "y": 26.6, "height": 26.8 },
+              { "x": 155, "y": 47, "height": -14 },
+              { "x": 170, "y": 29.8, "height": 20.4 }
+            ]
+          },
+          {
+            "marktype": "area",
+            "role": "mark",
+            "interactive": true,
+            "clip": false,
+            "items": [
+              { "x": 200.25, "y": 33, "height": 14, "fill": "#7a2e0e", "interpolate": "step", "orient": "vertical" },
+              { "x": 215.25, "y": 50.2, "height": -20.4 },
+              { "x": 230.25, "y": 26.6, "height": 26.8 },
+              { "x": 245.25, "y": 47, "height": -14 },
+              { "x": 260.25, "y": 29.8, "height": 20.4 },
+              { "x": 275.25, "y": 53.4, "height": -26.8 },
+              { "x": 290.25, "y": 33, "height": 14 },
+              { "x": 305.25, "y": 50.2, "height": -20.4 },
+              { "x": 320.25, "y": 26.6, "height": 26.8 },
+              { "x": 335.25, "y": 47, "height": -14 },
+              { "x": 350.25, "y": 29.8, "height": 20.4 }
+            ]
+          },
+          {
+            "marktype": "area",
+            "role": "mark",
+            "interactive": true,
+            "clip": false,
+            "items": [
+              { "x": 20, "y": 103, "height": 14, "fill": "#1d5c2a", "interpolate": "basis", "orient": "vertical" },
+              { "x": 35, "y": 120.2, "height": -20.4 },
+              { "x": 50, "y": 96.6, "height": 26.8 },
+              { "x": 65, "y": 117, "height": -14 },
+              { "x": 80, "y": 99.8, "height": 20.4 },
+              { "x": 95, "y": 123.4, "height": -26.8 },
+              { "x": 110, "y": 103, "height": 14 },
+              { "x": 125, "y": 120.2, "height": -20.4 },
+              { "x": 140, "y": 96.6, "height": 26.8 },
+              { "x": 155, "y": 117, "height": -14 },
+              { "x": 170, "y": 99.8, "height": 20.4 }
+            ]
+          },
+          {
+            "marktype": "area",
+            "role": "mark",
+            "interactive": true,
+            "clip": false,
+            "items": [
+              { "x": 200, "y": 103, "height": 14, "fill": "#7c1d1d", "interpolate": "monotone", "orient": "vertical" },
+              { "x": 215, "y": 120.2, "height": -20.4 },
+              { "x": 230, "y": 96.6, "height": 26.8 },
+              { "x": 245, "y": 117, "height": -14 },
+              { "x": 260, "y": 99.8, "height": 20.4 },
+              { "x": 275, "y": 123.4, "height": -26.8 },
+              { "x": 290, "y": 103, "height": 14 },
+              { "x": 305, "y": 120.2, "height": -20.4 },
+              { "x": 320, "y": 96.6, "height": 26.8 },
+              { "x": 335, "y": 117, "height": -14 },
+              { "x": 350, "y": 99.8, "height": 20.4 }
+            ]
+          },
+          {
+            "marktype": "area",
+            "role": "mark",
+            "interactive": true,
+            "clip": false,
+            "items": [
+              { "x": 20, "y": 173, "height": 14, "fill": "#4b2a5c", "interpolate": "linear", "orient": "vertical" },
+              { "x": 35, "y": 190.2, "height": -20.4 },
+              { "x": 50, "y": 166.6, "height": 26.8 },
+              { "x": 65, "y": 187, "height": -14 },
+              { "x": 80, "y": 169.8, "height": 20.4 },
+              { "x": 95, "y": 193.4, "height": -26.8 },
+              { "x": 110, "y": 173, "height": 14 },
+              { "x": 125, "y": 190.2, "height": -20.4 },
+              { "x": 140, "y": 166.6, "height": 26.8 },
+              { "x": 155, "y": 187, "height": -14 },
+              { "x": 170, "y": 169.8, "height": 20.4 }
+            ]
+          },
+          {
+            "marktype": "area",
+            "role": "mark",
+            "interactive": true,
+            "clip": false,
+            "items": [
+              { "y": 20.25, "x": 413, "width": 14, "fill": "#0f4a4a", "interpolate": "step", "orient": "horizontal" },
+              { "y": 35.25, "x": 430.2, "width": -20.4 },
+              { "y": 50.25, "x": 406.6, "width": 26.8 },
+              { "y": 65.25, "x": 427, "width": -14 },
+              { "y": 80.25, "x": 409.8, "width": 20.4 },
+              { "y": 95.25, "x": 433.4, "width": -26.8 },
+              { "y": 110.25, "x": 413, "width": 14 },
+              { "y": 125.25, "x": 430.2, "width": -20.4 },
+              { "y": 140.25, "x": 406.6, "width": 26.8 },
+              { "y": 155.25, "x": 427, "width": -14 },
+              { "y": 170.25, "x": 409.8, "width": 20.4 }
+            ]
+          },
+          {
+            "marktype": "path",
+            "role": "mark",
+            "interactive": true,
+            "clip": false,
+            "items": [
+              { "x": 200.5, "y": 165, "path": "M0,0H40.3V40H0ZM40.3,0V40H80.6V0Z", "fill": "#9d755d" },
+              { "x": 300, "y": 165, "path": "M0,0L60,40L60,0L0,40Z", "fill": "#eeca3b" }
+            ]
+          },
+          {
+            "marktype": "shape",
+            "role": "mark",
+            "interactive": true,
+            "clip": false,
+            "items": [
+              {
+                "shape": { "__shapePath__": "M380.5,190H430.7V230H380.5ZM430.7,190V230H470.9V190Z" },
+                "fill": "#222222",
+                "fillOpacity": 0.7
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
