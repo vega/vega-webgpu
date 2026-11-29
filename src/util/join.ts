@@ -72,8 +72,10 @@ export function writeJoin(
   const d1y = at[1] - prev[1];
   const d2x = next[0] - at[0];
   const d2y = next[1] - at[1];
-  const l1 = Math.hypot(d1x, d1y);
-  const l2 = Math.hypot(d2x, d2y);
+  // sqrt rather than hypot, which guards against an overflow these never
+  // reach and costs several times as much, once for every vertex of a stroke
+  const l1 = Math.sqrt(d1x * d1x + d1y * d1y);
+  const l2 = Math.sqrt(d2x * d2x + d2y * d2y);
   if (l1 < 1e-9 || l2 < 1e-9) {
     writeEnd(out, i, BUTT_END);
     return;
@@ -85,7 +87,7 @@ export function writeJoin(
   // the exterior bisector, which points at the outside of the turn
   let mx = ax - bx;
   let my = ay - by;
-  const ml = Math.hypot(mx, my);
+  const ml = Math.sqrt(mx * mx + my * my);
   if (ml < 1e-9) {
     // collinear, so the flat cut is already exact and there is no corner
     writeEnd(out, i, BUTT_END);
