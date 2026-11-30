@@ -4,9 +4,6 @@ updates:
     directory: '/'
     schedule:
       interval: quarterly
-    # a version gets a week on npm before it lands here
-    cooldown:
-      default-days: 7
     ignore:
       # typescript-eslint supports TypeScript up to 6.0
       - dependency-name: typescript
@@ -27,5 +24,3 @@ updates:
     directory: '/'
     schedule:
       interval: quarterly
-    cooldown:
-      default-days: 7
