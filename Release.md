@@ -1,6 +1,6 @@
 # Releasing
 
-A release is a pull request like any other change, then a tag. From an up to date `main`:
+A release is a pull request like any other change. From an up to date `main`:
 
 ```bash
 npm run release -- 2.1.0
@@ -13,13 +13,7 @@ npm run release
 npm run release -- 2.1.0-rc1
 ```
 
-Once the pull request is reviewed and merged, tag it:
-
-```bash
-npm run release:tag
-```
-
-The tag is the last thing that happens, and it goes on the merged commit on `main`. Nothing here needs a build: the workflow the tag starts builds the bundles, creates the GitHub release and publishes to npm. The site gets the version's page and its row in the version table from the release commit, and the merge deploys them. The bundles themselves are not committed anywhere: jsDelivr serves them from npm.
+Once the pull request is reviewed and merged, `release.yml` does the rest. It tags the merged commit on `main`, builds the bundles, creates the GitHub release and publishes to npm. Nothing here needs a build. The site gets the version's page and its row in the version table from the release commit, and the merge deploys them. The bundles themselves are not committed anywhere: jsDelivr serves them from npm.
 
 npm publishing uses [trusted publishing](https://docs.npmjs.com/trusted-publishers): the package's settings on npmjs.com name `vega/vega-webgpu` and `release.yml` as its publisher, so the workflow needs no npm token. If the workflow file is renamed, update that setting too, or the publish fails.
 
@@ -31,7 +25,7 @@ npm publishing uses [trusted publishing](https://docs.npmjs.com/trusted-publishe
 | `--check` | Runs every check and stops before writing the site or committing anything. Works from any branch. |
 | `--skip-tests` | Does not run the suite. |
 | `--yes` | Answers the "the suite is red, continue?" prompt with yes. |
-| `--tag` | What `npm run release:tag` runs. Takes a version too, for when `main` has moved on to another one. |
+| `--tag` | What `npm run release:tag` runs: tags the merged release commit by hand, which `release.yml` otherwise does. Takes a version too, for when `main` has moved on to another one. |
 
 ## What it does, in order
 
@@ -44,12 +38,15 @@ npm publishing uses [trusted publishing](https://docs.npmjs.com/trusted-publishe
 5. **Writes the version into the site:** its page at `site/<x_y_z>/index.html`, its row in the version table on the front page, and its slot in `site/versions.js`, which both version pickers read.
 6. **Commits it to `release-v<version>` and pushes that branch** as `chore: release v<version>`, switches back to where you were and prints the link that opens the pull request.
 
-`npm run release:tag`:
+Once the pull request is merged, `release.yml`:
 
-1. **Finds the merged `chore: release v<version>` commit on `origin/main`** and checks `package.json` there is on that version. The version defaults to the one on `main`.
-2. **Tags that commit and pushes the tag**, with the version's summary as the tag message. If the push fails the tag is deleted again, so running it a second time is safe.
+1. **Runs for the `chore: release v<version>` commit on `main`**, with or without the pull request number a squash merge adds after the title. Every other push to `main` skips it. It fails when `package.json` there is on another version.
+2. **Builds, and only then tags that commit**, with the version's summary as the tag message. So a release that does not build leaves no tag behind. The ruleset on `v*` tags lets GitHub Actions create it. A re-run finds the tag of the run before and goes on.
+3. **Creates the GitHub release** with the bundles and **publishes to npm**.
 
-Tag right after merging. The pages run the merge starts keeps its gallery as the release's when it finds the tag, and `release.yml` starts another one as a fallback. That one records `main`, so if something else was merged in between, the release's gallery is only kept while it is one of the last ten runs.
+The pages run the merge starts keeps its gallery as the release's when it finds the tag, and `release.yml` starts another one as a fallback. That one records `main`, so if something else was merged in between, the release's gallery is only kept while it is one of the last ten runs.
+
+`npm run release:tag` does step 2 by hand. It finds the merged release commit on `origin/main`, checks `package.json` there is on that version, tags it and pushes the tag, which starts `release.yml` again. That is only for when the run on `main` could not tag it, and pushing a `v*` tag needs a maintainer.
 
 ## Writing the notes
 
@@ -123,6 +120,8 @@ git tag -d v2.1.0
 
 Deleting the tag does not delete the GitHub release or an npm publish. Remove the release from the GitHub UI. An npm version can never be reused, so the fix there is to publish the next patch.
 
-A release pull request that should not go out: close it and delete its branch. Nothing is tagged or published before `npm run release:tag`.
+A release pull request that should not go out: close it and delete its branch. Nothing is tagged or published before it is merged.
+
+A release run that failed: re-run it from the Actions tab once the cause is fixed. If it got as far as the tag, the re-run finds it on the same commit and goes on.
 
 A tag pushed by hand rather than through the script still builds, creates the GitHub release and publishes, but the site does not list the version. `node scripts/prepare-release.mjs <version>` writes what the script would have, as long as `package.json` is on that version. It can rewrite more than the new version's page, so put `index.html` and all of `site/` up as a pull request.
