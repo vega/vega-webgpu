@@ -1,5 +1,5 @@
 {
-  "description": "Line joins at narrowing apex angles, as miter, round, bevel and a miter limit of 2. A miter turns into a bevel below about 11.5 degrees at the default limit of 10, and below 60 at a limit of 2, so the sharpest spikes of the first and last rows differ from each other.",
+  "description": "Line joins at narrowing apex angles, as miter, round, bevel and a miter limit of 2. A miter turns into a bevel below about 29 degrees at the default limit of 4, and below 60 at a limit of 2, so the sharpest spikes of the first and last rows differ from each other.",
   "width": 330,
   "height": 320,
   "origin": [

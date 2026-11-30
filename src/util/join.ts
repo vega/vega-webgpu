@@ -32,15 +32,27 @@ export const KIND_CAP_MEET = 5;
 export const BUTT_END: JoinEnd = [0, 0, 0, KIND_BUTT];
 export const ROUND_END: JoinEnd = [0, 0, 0, KIND_ROUND_CAP];
 
-/** What canvas uses when the item sets neither. */
-export const DEFAULT_MITER_LIMIT = 10;
+/**
+ * What vega's canvas renderer sets when the item gives no limit. vega 6.3 moved
+ * it from canvas's own 10 to svg's 4, so both of its renderers agree.
+ */
+export const DEFAULT_MITER_LIMIT = 4;
+
+/** What a canvas context keeps when it is handed a limit it ignores, like 0. */
+const CANVAS_MITER_LIMIT = 10;
 
 /** The join and limit of an item, defaulted the way vega's canvas renderer does. */
 export function joinStyleOf(item: { strokeJoin?: string; strokeMiterLimit?: number }): {
   style: string;
   miterLimit: number;
 } {
-  return { style: item.strokeJoin || 'miter', miterLimit: item.strokeMiterLimit || DEFAULT_MITER_LIMIT };
+  const limit = item.strokeMiterLimit;
+  if (limit == null) {
+    return { style: item.strokeJoin || 'miter', miterLimit: DEFAULT_MITER_LIMIT };
+  }
+  // canvas drops a zero, negative or non-finite limit and keeps the one it had
+  const miterLimit = limit > 0 && Number.isFinite(limit) ? limit : CANVAS_MITER_LIMIT;
+  return { style: item.strokeJoin || 'miter', miterLimit };
 }
 
 /**

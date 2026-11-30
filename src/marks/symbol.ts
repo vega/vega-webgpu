@@ -8,7 +8,8 @@ import { BufferManager, bufferPool } from '../util/bufferManager.js';
 import { LruMap } from '../util/lru.js';
 import { blendKey } from '../util/blend.js';
 import { Color } from '../util/color.js';
-import { hasSdf } from '../shaders/symbolSdf.js';
+import { hasSdf, sdfMiter } from '../shaders/symbolSdf.js';
+import { joinStyleOf } from '../util/join.js';
 import { VertexBufferManager } from '../util/vertexManager.js';
 import {
   outlinePipelines,
@@ -175,7 +176,7 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
         bindGroups: [circleBindGroup.group],
         clip: ctx._clip,
       });
-    } else if (hasSdf(shape)) {
+    } else if (usesSdf(symbols[0])) {
       const pipeline = markPipeline(
         ctx,
         device,
@@ -235,6 +236,24 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
 
 /** vega's defaults, which a symbol that sets neither is drawn with. */
 const symbolShape = (item: SceneSymbolExt): string => item.shape || 'circle';
+
+/**
+ * Whether the symbol is drawn by its distance function. A stroked shape whose
+ * sharpest vertex would bevel under the item's miter limit is triangulated
+ * instead, since the distance function only knows the miter. Since vega 6.3
+ * that is a stroked wedge at the default limit of 4.
+ */
+function usesSdf(item: SceneSymbolExt): boolean {
+  const shape = symbolShape(item);
+  if (!hasSdf(shape)) {
+    return false;
+  }
+  if (!strokeWidthOf(item)) {
+    return true;
+  }
+  const { style, miterLimit } = joinStyleOf(item);
+  return style !== 'miter' || sdfMiter(shape) <= miterLimit;
+}
 const symbolSize = (item: SceneSymbolExt): number => item.size ?? 64;
 
 /**
@@ -245,7 +264,7 @@ const symbolSize = (item: SceneSymbolExt): number => item.size ?? 64;
  */
 function runKey(item: SceneSymbolExt): string {
   const shape = symbolShape(item);
-  return shape === 'circle' || hasSdf(shape) ? shape : `${shape}|${symbolSize(item)}|${strokeWidthOf(item)}`;
+  return shape === 'circle' || usesSdf(item) ? shape : `${shape}|${symbolSize(item)}|${strokeWidthOf(item)}`;
 }
 
 /** The width a triangulated symbol's shared geometry is built at. */
