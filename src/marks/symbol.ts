@@ -176,7 +176,7 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
         bindGroups: [circleBindGroup.group],
         clip: ctx._clip,
       });
-    } else if (usesSdf(symbols[0])) {
+    } else if (hasSdf(shape)) {
       const pipeline = markPipeline(
         ctx,
         device,
@@ -206,10 +206,10 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
     // run, with the stroke taken off it so it is not drawn solid underneath.
     const dash = dashPatternOf(item);
     // A ramp cannot come out of the distance function either, so a gradient
-    // stroke takes the same walk a dash does.
+    // stroke takes the same walk a dash does, and so does a join it cannot draw.
     const strokeRamp = rampOf(item.stroke, item.bounds);
     const fillRamp = rampOf(item.fill, item.bounds);
-    if (dash || strokeRamp) {
+    if (dash || strokeRamp || walksJoin(item)) {
       run.flush();
       // The fill first, which is the order canvas paints them in. Drawn after
       // the dash it covers the inner half of every run.
@@ -238,21 +238,22 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
 const symbolShape = (item: SceneSymbolExt): string => item.shape || 'circle';
 
 /**
- * Whether the symbol is drawn by its distance function. A stroked shape whose
- * sharpest vertex would bevel under the item's miter limit is triangulated
- * instead, since the distance function only knows the miter. Since vega 6.3
- * that is a stroked wedge at the default limit of 4.
+ * Whether a stroked shape's outline is walked rather than drawn by its distance
+ * function, which only knows the miter. That is a shape whose sharpest vertex
+ * would bevel under the item's limit, and since vega 6.3 a stroked wedge at the
+ * default limit of 4. The walk takes the item's own join and limit.
+ *
+ * Not the triangulated mesh: extrude-polyline's bevel reaches the inner miter
+ * point, seven half widths into a wedge, which sticks out of its base and
+ * composites twice where the triangles overlap.
  */
-function usesSdf(item: SceneSymbolExt): boolean {
+function walksJoin(item: SceneSymbolExt): boolean {
   const shape = symbolShape(item);
-  if (!hasSdf(shape)) {
+  if (!hasSdf(shape) || !strokeWidthOf(item)) {
     return false;
   }
-  if (!strokeWidthOf(item)) {
-    return true;
-  }
   const { style, miterLimit } = joinStyleOf(item);
-  return style !== 'miter' || sdfMiter(shape) <= miterLimit;
+  return style === 'miter' && sdfMiter(shape) > miterLimit;
 }
 const symbolSize = (item: SceneSymbolExt): number => item.size ?? 64;
 
@@ -264,7 +265,7 @@ const symbolSize = (item: SceneSymbolExt): number => item.size ?? 64;
  */
 function runKey(item: SceneSymbolExt): string {
   const shape = symbolShape(item);
-  return shape === 'circle' || usesSdf(item) ? shape : `${shape}|${symbolSize(item)}|${strokeWidthOf(item)}`;
+  return shape === 'circle' || hasSdf(shape) ? shape : `${shape}|${symbolSize(item)}|${strokeWidthOf(item)}`;
 }
 
 /** The width a triangulated symbol's shared geometry is built at. */

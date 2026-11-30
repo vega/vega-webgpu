@@ -38,7 +38,10 @@ export const ROUND_END: JoinEnd = [0, 0, 0, KIND_ROUND_CAP];
  */
 export const DEFAULT_MITER_LIMIT = 4;
 
-/** What a canvas context keeps when it is handed a limit it ignores, like 0. */
+/**
+ * What a fresh canvas context has. A limit it ignores, like 0, leaves the one it
+ * had, which is this one unless an earlier stroke in the same group set another.
+ */
 const CANVAS_MITER_LIMIT = 10;
 
 /** The join and limit of an item, defaulted the way vega's canvas renderer does. */
@@ -50,8 +53,9 @@ export function joinStyleOf(item: { strokeJoin?: string; strokeMiterLimit?: numb
   if (limit == null) {
     return { style: item.strokeJoin || 'miter', miterLimit: DEFAULT_MITER_LIMIT };
   }
-  // canvas drops a zero, negative or non-finite limit and keeps the one it had
-  const miterLimit = limit > 0 && Number.isFinite(limit) ? limit : CANVAS_MITER_LIMIT;
+  // canvas reads a string like "5" as a number, and drops a zero, negative or non-finite one
+  const value = Number(limit);
+  const miterLimit = value > 0 && Number.isFinite(value) ? value : CANVAS_MITER_LIMIT;
   return { style: item.strokeJoin || 'miter', miterLimit };
 }
 
