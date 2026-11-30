@@ -6,5 +6,5 @@
 *.png binary
 *.arrow binary
 
-releases/* linguist-vendored
-releases/** linguist-vendored
+# Git runs the hooks with sh, which reads a CR as part of the command.
+.husky/** text eol=lf
