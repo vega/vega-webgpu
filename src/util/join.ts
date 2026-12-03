@@ -32,10 +32,7 @@ export const KIND_CAP_MEET = 5;
 export const BUTT_END: JoinEnd = [0, 0, 0, KIND_BUTT];
 export const ROUND_END: JoinEnd = [0, 0, 0, KIND_ROUND_CAP];
 
-/**
- * What vega's canvas renderer sets when the item gives no limit. vega 6.3 moved
- * it from canvas's own 10 to svg's 4, so both of its renderers agree.
- */
+/** What vega's canvas renderer sets when the item gives no limit, the same as svg. */
 export const DEFAULT_MITER_LIMIT = 4;
 
 /**

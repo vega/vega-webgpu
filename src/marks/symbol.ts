@@ -239,13 +239,9 @@ const symbolShape = (item: SceneSymbolExt): string => item.shape || 'circle';
 
 /**
  * Whether a stroked shape's outline is walked rather than drawn by its distance
- * function, which only knows the miter. That is a shape whose sharpest vertex
- * would bevel under the item's limit, and since vega 6.3 a stroked wedge at the
- * default limit of 4. The walk takes the item's own join and limit.
- *
- * Not the triangulated mesh: extrude-polyline's bevel reaches the inner miter
- * point, seven half widths into a wedge, which sticks out of its base and
- * composites twice where the triangles overlap.
+ * function, which can only miter. That is a shape whose sharpest corner the
+ * item's limit would cut. Not the triangulated mesh, whose bevel on a wedge
+ * sticks out of its base.
  */
 function walksJoin(item: SceneSymbolExt): boolean {
   const shape = symbolShape(item);
