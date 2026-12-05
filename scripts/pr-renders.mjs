@@ -41,7 +41,13 @@ export const BOT_LOGIN = 'github-actions[bot]';
 const MOST = 0.5;
 const MOST_MIN = 20;
 /** Rows the comment lists before it folds the rest away. */
-const ROWS = 30;
+export const ROWS = 30;
+/** The corpus has a few hundred cases, and a manifest from a pull request is not read past this. */
+const MAX_CASES = 1000;
+/** Pictures older than this go from the pictures branch on the next upload. */
+export const KEEP_DAYS = 30;
+/** Who can push here asks without the daily limit. */
+const TRUSTED = ['OWNER', 'MEMBER', 'COLLABORATOR'];
 
 /** The same hash the pages deploy stores pngs under. */
 export const hashOf = bytes => createHash('sha1').update(bytes).digest('hex').slice(0, 16);
@@ -59,7 +65,7 @@ const num = v => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 /** The cases of a manifest that are safe to show, with only the fields the gate and the comment read. */
 export function cleanCases(manifest) {
   const cases = new Map();
-  for (const c of Array.isArray(manifest?.cases) ? manifest.cases : []) {
+  for (const c of Array.isArray(manifest?.cases) ? manifest.cases.slice(0, MAX_CASES) : []) {
     if (!c || !isName(c.name) || !isName(c.file) || (c.kind !== 'spec' && c.kind !== 'fixture')) {
       continue;
     }
@@ -464,6 +470,26 @@ export function pictureCommand(cmd) {
 }
 
 /**
+ * Whether a comment comes from someone who can push here. They ask without the
+ * limit, and their replies go without the mark it counts, so ten junk comments
+ * from anyone else can not keep the reviewers from pictures for a day.
+ */
+export function trusted(comment) {
+  return TRUSTED.includes(comment?.author_association);
+}
+
+/** Where a picture goes on the pictures branch. The day is in it, so old ones can be dropped by name. */
+export function picturePath(pr, bytes, now = Date.now()) {
+  return `${pr}/${new Date(now).toISOString().slice(0, 10)}-${hashOf(bytes)}.png`;
+}
+
+/** Whether a file on the pictures branch stays there, which is a picture of the last KEEP_DAYS days. */
+export function pictureKept(path, now = Date.now()) {
+  const m = /^\d+\/(\d{4}-\d{2}-\d{2})-[0-9a-f]{16}\.png$/.exec(path);
+  return !!m && m[1] >= new Date(now - KEEP_DAYS * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+/**
  * How many pictures are left on a pull request today, from the bot's own
  * replies over the last 24 hours, so nothing has to be stored anywhere.
  * Every reply to a command counts, the ones that could not be made too, so a
@@ -491,6 +517,7 @@ export function pictureBudget(comments, now = Date.now()) {
 export function limitBody() {
   return (
     `That is ${PICTURES_PER_DAY} pictures on this PR in the last 24 hours, which is the limit, so I stop here for now. ` +
-    'Replies to commands that did not work count too. Ask again tomorrow, or take the images from the CI run.'
+    'Replies to commands that did not work count too. Ask again tomorrow, or take the images from the CI run. ' +
+    'Who can push here is not limited.'
   );
 }

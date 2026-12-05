@@ -101,6 +101,11 @@ export interface PictureCommand {
 
 export function parsePicture(body: unknown): null | { error: string; name?: never } | PictureCommand;
 export function pictureCommand(cmd: PictureCommand): string;
+export const ROWS: number;
+export const KEEP_DAYS: number;
+export function trusted(comment: { author_association?: string } | null | undefined): boolean;
+export function picturePath(pr: number, bytes: Uint8Array, now?: number): string;
+export function pictureKept(path: string, now?: number): boolean;
 export function pictureBudget(
   comments: IssueComment[],
   now?: number,

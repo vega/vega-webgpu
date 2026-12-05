@@ -13,6 +13,9 @@ import {
   parsePicture,
   pictureBudget,
   pictureCommand,
+  pictureKept,
+  picturePath,
+  trusted,
 } from '../../scripts/pr-renders.mjs';
 import type { PictureCommand } from '../../scripts/pr-renders.mjs';
 
@@ -56,6 +59,30 @@ test.describe('the daily picture limit', () => {
     ];
     expect(pictureBudget(comments, now).allowed).toBe(true);
   });
+});
+
+test('who can push here is not limited, and a pull request cannot say it can', () => {
+  expect(['OWNER', 'MEMBER', 'COLLABORATOR'].map(a => trusted({ author_association: a }))).toEqual([true, true, true]);
+  expect(['CONTRIBUTOR', 'FIRST_TIME_CONTRIBUTOR', 'NONE'].map(a => trusted({ author_association: a }))).toEqual([
+    false,
+    false,
+    false,
+  ]);
+  expect(trusted(null)).toBe(false);
+});
+
+test('a picture is stored under its day, and the ones older than 30 days are dropped', () => {
+  const bytes = new Uint8Array([1, 2, 3]);
+  expect(picturePath(68, bytes, now)).toMatch(/^68\/2026-12-05-[0-9a-f]{16}\.png$/);
+  const day = (d: number) => picturePath(68, bytes, now - d * 24 * 60 * 60 * 1000);
+  expect([day(0), day(29), day(30), day(31)].map(p => pictureKept(p, now))).toEqual([true, true, true, false]);
+  expect(pictureKept('README.md', now)).toBe(false);
+  expect(pictureKept('../68/2026-12-05-0123456789abcdef.png', now)).toBe(false);
+});
+
+test('a manifest is not read past a thousand cases', () => {
+  const cases = Array.from({ length: 1500 }, (_, i) => row(`case-${i}`, 'fixture', 1));
+  expect(cleanCases({ cases }).size).toBe(1000);
 });
 
 test('a command is read from the first line that starts with it', () => {
@@ -295,4 +322,20 @@ test('quad marks blocks of two scene pixels the way the worst block measure comp
   // one pixel over leaves each block on the two edges half blue, so half the 215 levels
   expect(pic.blocks).toEqual({ main: { over: 20, worst: 215 }, pr: { over: 10, worst: 107.5 } });
   expect(RenderMeasures.deltas(PNG.sync.read(square(11)), PNG.sync.read(square(10)), 2).quad).toBe(107.5);
+});
+
+test('a png that claims to be huge is refused before it is decoded', () => {
+  const huge = Buffer.from(square(10));
+  huge.writeUInt32BE(12000, 16);
+  huge.writeUInt32BE(12000, 20);
+  const start = Date.now();
+  expect(() => pixelsOff(huge, huge)).toThrow('12000 x 12000 is bigger than any case');
+  expect(Date.now() - start).toBeLessThan(1000);
+  expect(() => pixelsOff(Buffer.from('not a png at all, just text'), square(10))).toThrow('not a png');
+});
+
+test('a tall case is shrunk to fit, not only a wide one', () => {
+  const p = cutPlan({ width: 1000, height: 16000, focus: { x0: 400, y0: 0, x1: 500, y1: 16000 } });
+  expect(p.scale).toBe(1 / 18);
+  expect(p.h * p.scale).toBeLessThanOrEqual(900);
 });

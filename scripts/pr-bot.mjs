@@ -29,16 +29,17 @@ import {
   BOT_LOGIN,
   COMMENT_MARK,
   GALLERY,
+  KEEP_DAYS,
   LIMIT_MARK,
   PICTURE_MARK,
   PICTURES_PER_DAY,
+  ROWS,
   RUNS,
   caseLabel,
   cleanCases,
   commentBody,
   compareRuns,
   findCase,
-  hashOf,
   isName,
   limitBody,
   mainNote,
@@ -46,7 +47,10 @@ import {
   parsePicture,
   pictureBudget,
   pictureCommand,
+  pictureKept,
+  picturePath,
   readRunDir,
+  trusted,
 } from './pr-renders.mjs';
 
 const args = process.argv.slice(2);
@@ -249,10 +253,16 @@ async function mainRun(base, dpr) {
 
 /* ---------------------------------------------------------- the targets */
 
-/** An open pull request by its head commit, for a fork's, which workflow_run does not name. */
-async function prByHead(head) {
+/**
+ * An open pull request by its head, for a fork's, which workflow_run does not
+ * name. Anyone can push the same commit to another fork and open it again, so
+ * the fork and the branch have to match too.
+ */
+async function prByHead(head, repo, branch) {
   const open = await all('/pulls?state=open');
-  return open.find(p => p.head.sha === head)?.number ?? null;
+  return (
+    open.find(p => p.head.sha === head && p.head.repo?.full_name === repo && p.head.ref === branch)?.number ?? null
+  );
 }
 
 /**
@@ -263,7 +273,9 @@ async function target() {
   if (eventName === 'workflow_run') {
     const run = event.workflow_run;
     return {
-      pr: run.pull_requests?.[0]?.number ?? (await prByHead(run.head_sha)),
+      pr:
+        run.pull_requests?.[0]?.number ??
+        (await prByHead(run.head_sha, run.head_repository?.full_name, run.head_branch)),
       head: run.head_sha,
       runId: run.id,
     };
@@ -278,7 +290,11 @@ async function target() {
   return {
     pr,
     runId: arg('run') ? Number(arg('run')) : null,
-    comment: { body: arg('body') ?? '', user: { login: 'local', type: 'User' } },
+    comment: {
+      body: arg('body') ?? '',
+      user: { login: 'local', type: 'User' },
+      author_association: args.includes('--maintainer') ? 'MEMBER' : 'NONE',
+    },
   };
 }
 
@@ -290,6 +306,13 @@ async function recentComments(pr) {
 
 /* ------------------------------------------------------------- the build */
 
+/** A step output, for the steps and jobs after this one. */
+function output(name, value) {
+  if (process.env.GITHUB_OUTPUT) {
+    appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${value}\n`);
+  }
+}
+
 /** Leaves the reply for `post`, and tells the workflow there is one. */
 function leave(reply, picture = null) {
   const out = resolve(arg('out') ?? 'reply');
@@ -298,9 +321,7 @@ function leave(reply, picture = null) {
   if (picture) {
     writeFileSync(join(out, 'picture.png'), picture);
   }
-  if (process.env.GITHUB_OUTPUT) {
-    appendFileSync(process.env.GITHUB_OUTPUT, 'reply=true\n');
-  }
+  output('reply', 'true');
   log(`\n  ${reply.kind} for #${reply.pr} left in ${out}\n`);
   console.log(reply.body);
 }
@@ -368,11 +389,12 @@ async function pixelsOffEach(cmp, main, prRun) {
     }
   };
   const px = new Map();
-  const rows = [...cmp.changed, ...cmp.canvasOnly];
+  // only what the comment lists is counted, so a pull request that adds or changes a lot does not keep the job busy
+  const rows = cmp.most ? [] : [...cmp.changed, ...cmp.canvasOnly];
   await eachLimited(rows, 8, async r => {
     px.set(r.after.file, { before: await off(main, r.after.file), after: await off(prRun, r.after.file) });
   });
-  for (const c of cmp.added) {
+  for (const c of cmp.added.slice(0, ROWS)) {
     px.set(c.file, { before: null, after: await off(prRun, c.file) });
   }
   return px;
@@ -383,29 +405,54 @@ const USAGE =
   '`threshold=10` marks only pixels more than 10 levels off, and `quad` compares blocks of 2 x 2 scene pixels, ' +
   'as the worst block measure does.';
 
-async function picture() {
-  const t = await target();
+/** A picture bigger than this is not put up, whatever the case looks like. */
+const MAX_PICTURE_BYTES = 3 * 1024 * 1024;
+
+/**
+ * The command of the comment and the pictures left today, null for a trusted
+ * commenter. Null as a whole when there is nothing to make, after leaving the
+ * reply that says why, if one is due.
+ */
+async function admit(t) {
   const cmd = parsePicture(t.comment?.body);
   if (!cmd || t.comment.user?.type === 'Bot') {
     log('  No command in the comment.');
-    return;
+    return null;
   }
-  const budget = pictureBudget(await recentComments(t.pr), Date.now());
-  if (!budget.allowed) {
+  const budget = trusted(t.comment) ? null : pictureBudget(await recentComments(t.pr), Date.now());
+  if (budget && !budget.allowed) {
     if (budget.notify) {
       leave({ kind: 'limit', pr: t.pr, body: limitBody() });
     } else {
       log('  Over the limit, and that was said already.');
     }
-    return;
+    return null;
   }
-  const reply = body => leave({ kind: 'reply', pr: t.pr, body });
   if (cmd.error) {
-    reply(`${cmd.error} ${USAGE}`);
+    leave({ kind: 'reply', pr: t.pr, body: `${cmd.error} ${USAGE}` });
+    return null;
+  }
+  return { cmd, budget };
+}
+
+/** Runs before anything is installed, so a comment that only mentions the command, or one past the limit, costs little. */
+async function gate() {
+  if (await admit(await target())) {
+    output('go', 'true');
+  }
+}
+
+async function picture() {
+  const t = await target();
+  const admitted = await admit(t);
+  if (!admitted) {
     return;
   }
+  const { cmd, budget } = admitted;
+  const reply = body => leave({ kind: 'reply', pr: t.pr, body });
 
-  const asked = `> ${pictureCommand(cmd)}`;
+  // in code, so a name like www.example.com is not turned into a link
+  const asked = `> \`${pictureCommand(cmd)}\``;
   const head = (await api(`/pulls/${t.pr}`)).head.sha;
   const run = await prCiRun(head);
   if (!run || run.status !== 'completed') {
@@ -437,20 +484,33 @@ async function picture() {
   const has = name => !!main?.images[name];
   const onMain = before && has(`${c.file}-webgpu.png`) && has(`${c.file}-canvas.png`);
   const { makePicture } = await import('./pr-picture.mjs');
-  const pic = await makePicture({
-    canvas: prRun.png(`${c.file}-canvas.png`),
-    pr: prRun.png(`${c.file}-webgpu.png`),
-    main: onMain ? await main.png(`${c.file}-webgpu.png`) : null,
-    mainCanvas: onMain ? await main.png(`${c.file}-canvas.png`) : null,
-    dpr: cmd.dpr,
-    names: { main: main ? short(main.sha) : '', pr: short(head) },
-    threshold: cmd.threshold,
-    quad: cmd.quad,
-  });
+  let pic;
+  try {
+    pic = await makePicture({
+      canvas: prRun.png(`${c.file}-canvas.png`),
+      pr: prRun.png(`${c.file}-webgpu.png`),
+      main: onMain ? await main.png(`${c.file}-webgpu.png`) : null,
+      mainCanvas: onMain ? await main.png(`${c.file}-canvas.png`) : null,
+      dpr: cmd.dpr,
+      names: { main: main ? short(main.sha) : '', pr: short(head) },
+      threshold: cmd.threshold,
+      quad: cmd.quad,
+    });
+  } catch (err) {
+    reply(`${asked}\n\nThe pngs of this case could not be made into a picture: \`${err.message.slice(0, 200)}\``);
+    return;
+  }
+  if (pic.png.length > MAX_PICTURE_BYTES) {
+    reply(
+      `${asked}\n\nThe picture came out at ${(pic.png.length / 1024 / 1024).toFixed(1)} MB, more than the ` +
+        `${MAX_PICTURE_BYTES / 1024 / 1024} MB the bot puts up.`,
+    );
+    return;
+  }
 
   const label = caseLabel(c, prRun.cases);
   const fixed = (v, d) => (v === null || v === undefined ? 'n/a' : v.toFixed(d));
-  const move = (x, y, d) => (before ? `${fixed(x, d)} → ${fixed(y, d)}` : fixed(y, d));
+  const move = (x, y, d) => (before && fixed(x, d) !== fixed(y, d) ? `${fixed(x, d)} → ${fixed(y, d)}` : fixed(y, d));
   const lines = [
     `\`${label}\`, a ${c.kind}, at dpr ${cmd.dpr}: this PR at ${short(head)}` +
       (main ? ` against main at ${short(main.sha)}.` : '.'),
@@ -511,7 +571,9 @@ async function picture() {
     `this PR's in the ${a ? `[${a.name} artifact](${a.url})` : 'images'} of [CI run ${run.id}](${run.html_url})`,
   );
   lines.push(`Links: ${links.join(', ')}.`);
-  lines.push(`Picture ${budget.used + 1} of ${PICTURES_PER_DAY} on this PR in the last 24 hours.`);
+  if (budget) {
+    lines.push(`Picture ${budget.used + 1} of ${PICTURES_PER_DAY} on this PR in the last 24 hours.`);
+  }
   leave(
     {
       kind: 'reply',
@@ -524,67 +586,86 @@ async function picture() {
 
 /* -------------------------------------------------------------- the post */
 
-/** Creates the pictures branch with nothing but a note on it, the first time a picture is posted. */
-async function ensureBranch() {
+const NOTE =
+  '# Pictures for pull requests\n\nThe pictures the render bot posts on pull requests, from `scripts/pr-bot.mjs`. ' +
+  'Nothing here is built or merged. The branch is one commit, rebuilt on every picture with the ones of the last ' +
+  `${KEEP_DAYS} days, so older ones are gone from the comments that showed them.\n`;
+
+/** The commit the pictures branch is on, null before the first picture. */
+async function branchHead() {
   try {
-    await api(`/git/ref/heads/${BRANCH}`);
-    return;
+    return (await api(`/git/ref/heads/${BRANCH}`)).object.sha;
   } catch (err) {
-    if (err.status !== 404) {
-      throw err;
+    if (err.status === 404) {
+      return null;
     }
-  }
-  const note =
-    '# Pictures for pull requests\n\nThe pictures the render bot posts on pull requests, from `scripts/pr-bot.mjs`. ' +
-    'Nothing here is built or merged. Old ones can go by resetting the branch, which breaks the images in the ' +
-    'comments that showed them.\n';
-  const blob = await api('/git/blobs', { method: 'POST', body: { content: note, encoding: 'utf-8' } });
-  const tree = await api('/git/trees', {
-    method: 'POST',
-    body: { tree: [{ path: 'README.md', mode: '100644', type: 'blob', sha: blob.sha }] },
-  });
-  const commit = await api('/git/commits', {
-    method: 'POST',
-    body: { message: 'chore: start the branch for pull request pictures', tree: tree.sha, parents: [] },
-  });
-  try {
-    await api('/git/refs', { method: 'POST', body: { ref: `refs/heads/${BRANCH}`, sha: commit.sha } });
-  } catch (err) {
-    // another picture created it in the meantime
-    if (err.status !== 422) {
-      throw err;
-    }
+    throw err;
   }
 }
 
-/** Puts a picture on the branch under the hash of its bytes, and returns its url. */
+/** The files of a commit on the pictures branch, as tree entries. */
+async function branchFiles(commit) {
+  const { tree } = await api(`/git/commits/${commit}`);
+  return (await api(`/git/trees/${tree.sha}?recursive=1`)).tree.filter(e => e.type === 'blob');
+}
+
+/**
+ * Puts a picture on the branch and returns its url. The branch is one commit
+ * without parents, rebuilt each time from the pictures of the last KEEP_DAYS
+ * days and the new one, and moved there by force. So it does not grow with
+ * every picture a fork can ask for, and a clone only fetches what is kept.
+ */
 async function upload(pr, bytes) {
-  const path = `${pr}/${hashOf(bytes)}.png`;
+  const path = picturePath(pr, bytes);
   const url = `https://raw.githubusercontent.com/${REPO}/${BRANCH}/${path}`;
   if (dryRun) {
     log(`  Would put ${bytes.length} bytes at ${BRANCH}:${path}`);
     return url;
   }
-  await ensureBranch();
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await api(`/contents/${path}`, {
-        method: 'PUT',
-        body: { message: `chore: picture for pull request ${pr}`, content: bytes.toString('base64'), branch: BRANCH },
-      });
+  const blob = await api('/git/blobs', {
+    method: 'POST',
+    body: { content: bytes.toString('base64'), encoding: 'base64' },
+  });
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const head = await branchHead();
+    const files = head ? await branchFiles(head) : [];
+    if (files.some(e => e.path === path)) {
       return url;
-    } catch (err) {
-      // the same picture asked for twice, which is already there under its hash
-      if (err.status === 422 && err.message.includes('sha')) {
-        return url;
+    }
+    const note =
+      files.find(e => e.path === 'README.md')?.sha ??
+      (await api('/git/blobs', { method: 'POST', body: { content: NOTE, encoding: 'utf-8' } })).sha;
+    const entries = [
+      { path: 'README.md', sha: note },
+      ...files.filter(e => pictureKept(e.path)),
+      { path, sha: blob.sha },
+    ].map(e => ({ path: e.path, mode: '100644', type: 'blob', sha: e.sha }));
+    const tree = await api('/git/trees', { method: 'POST', body: { tree: entries } });
+    const commit = await api('/git/commits', {
+      method: 'POST',
+      body: { message: `chore: picture for pull request ${pr}`, tree: tree.sha, parents: [] },
+    });
+    try {
+      if (head) {
+        await api(`/git/refs/heads/${BRANCH}`, { method: 'PATCH', body: { sha: commit.sha, force: true } });
+      } else {
+        await api('/git/refs', { method: 'POST', body: { ref: `refs/heads/${BRANCH}`, sha: commit.sha } });
       }
-      // two pictures at once move the branch under each other
-      if (err.status !== 409 || attempt === 2) {
+    } catch (err) {
+      // another picture created the branch in the meantime
+      if (err.status !== 422) {
         throw err;
       }
-      await delay(1000 * (attempt + 1));
+      continue;
+    }
+    // a picture put up at the same moment can replace this commit with one that misses it
+    await delay(1000 * (attempt + 1));
+    const now = await branchHead();
+    if (now === commit.sha || (now && (await branchFiles(now)).some(e => e.path === path))) {
+      return url;
     }
   }
+  throw new Error(`Could not keep ${path} on ${BRANCH}.`);
 }
 
 async function send(pr, body, existing = null) {
@@ -638,10 +719,12 @@ async function post() {
   if (reply.kind !== 'reply' && reply.kind !== 'limit') {
     throw new Error(`Do not know how to post a ${reply.kind}.`);
   }
+  // the commenter is taken from the event, not from the reply
+  const free = trusted(t.comment);
   // counted again here, in case other commands were answered while this one was made
-  const budget = pictureBudget(await recentComments(t.pr), Date.now());
-  if (reply.kind === 'limit' || !budget.allowed) {
-    if (budget.notify) {
+  const budget = free ? null : pictureBudget(await recentComments(t.pr), Date.now());
+  if (reply.kind === 'limit' || (budget && !budget.allowed)) {
+    if (budget?.notify) {
       await send(t.pr, `${LIMIT_MARK}\n${limitBody()}`);
     }
     return;
@@ -652,15 +735,18 @@ async function post() {
     if (!bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
       throw new Error('picture.png is not a png.');
     }
+    if (bytes.length > MAX_PICTURE_BYTES) {
+      throw new Error(`picture.png has ${bytes.length} bytes, more than a picture is allowed.`);
+    }
     body = body.replaceAll('{{picture}}', await upload(t.pr, bytes));
   }
-  await send(t.pr, `${PICTURE_MARK}\n${body}`);
+  await send(t.pr, free ? body : `${PICTURE_MARK}\n${body}`);
 }
 
-const commands = { comment, picture, post };
+const commands = { comment, gate, picture, post };
 if (!commands[command]) {
   console.error(
-    '\n  Usage: node scripts/pr-bot.mjs comment|picture|post [--out <dir>] [--from <dir>] [--pr <n>] [--dry-run]\n',
+    '\n  Usage: node scripts/pr-bot.mjs comment|gate|picture|post [--out <dir>] [--from <dir>] [--pr <n>] [--dry-run]\n',
   );
   process.exit(1);
 }

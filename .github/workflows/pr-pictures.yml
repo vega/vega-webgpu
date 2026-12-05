@@ -4,7 +4,7 @@ name: Pictures on a PR
 # gets canvas, main and the pull request side by side, and where each differs
 # from canvas. Anyone who can comment can ask, the author too, up to ten times
 # a day per pull request. The limit is counted from the bot's own replies, so
-# nothing is stored.
+# nothing is stored. Who can push here is not limited.
 #
 # issue_comment runs this file as it is on main, with main's token, whoever
 # commented and wherever the pull request comes from. So the pull request's
@@ -22,36 +22,53 @@ jobs:
     if: >-
       github.event.issue.pull_request && contains(github.event.comment.body, '/picture') && github.event.comment.user.type != 'Bot'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # One picture of a pull request at a time, so two commands do not both
+    # read the same count. A burst keeps one waiting and drops the rest.
+    concurrency:
+      group: pr-pictures-${{ github.event.issue.number }}
+      cancel-in-progress: false
     permissions:
       actions: read
       contents: read
       pull-requests: read
     outputs:
-      reply: ${{ steps.picture.outputs.reply }}
+      reply: ${{ steps.gate.outputs.reply || steps.picture.outputs.reply }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
+      # No npm cache: this job opens the pull request's images, and the cache
+      # is shared with the workflows on main.
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: npm
+
+      # The command and the daily limit are checked with node alone, so a
+      # comment that only mentions the command costs no install.
+      - id: gate
+        run: node scripts/pr-bot.mjs gate --out reply
+        env:
+          GH_TOKEN: ${{ github.token }}
 
       # Only pngjs and Playwright are needed, and no install script of any
       # dependency has to run for them.
-      - run: npm ci --ignore-scripts
+      - if: steps.gate.outputs.go == 'true'
+        run: npm ci --ignore-scripts
 
       # The labels are drawn in the same Chromium the render tests use.
-      - run: npx playwright install chromium --no-shell --with-deps
+      - if: steps.gate.outputs.go == 'true'
+        run: npx playwright install chromium --no-shell --with-deps
 
       - id: picture
+        if: steps.gate.outputs.go == 'true'
         run: node scripts/pr-bot.mjs picture --out reply
         env:
           GH_TOKEN: ${{ github.token }}
 
       - uses: actions/upload-artifact@v7
-        if: steps.picture.outputs.reply == 'true'
+        if: steps.gate.outputs.reply == 'true' || steps.picture.outputs.reply == 'true'
         with:
           name: pr-picture-reply
           path: reply/
@@ -62,6 +79,12 @@ jobs:
     needs: picture
     if: needs.picture.outputs.reply == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The count is taken again before posting, which only holds if the posts
+    # of one pull request do not run at the same time.
+    concurrency:
+      group: pr-pictures-post-${{ github.event.issue.number }}
+      cancel-in-progress: false
     # contents: write puts the picture on the pr-pictures branch, which is
     # where its url points. Nothing else is written to the repository.
     permissions:

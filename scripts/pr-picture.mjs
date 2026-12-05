@@ -28,21 +28,35 @@ const MARGIN = 24;
 const MIN_CUT = { w: 200, h: 140 };
 /** The cut of a case that changed nearly everywhere, in css pixels. */
 const WINDOW = { w: 320, h: 220 };
-/** A panel is enlarged up to this in device pixels, and shrunk once wider than MAX_W. */
+/**
+ * A panel is enlarged up to TARGET in device pixels, and shrunk once wider or
+ * taller than MAX. The case comes from the pull request, so both sides are
+ * capped, or a tall made up case would give a picture of many megabytes.
+ */
 const TARGET = 420;
 const MAX_SCALE = 4;
-const MAX_W = 1200;
+const MAX = { w: 1200, h: 900 };
 /** The narrowest cell, so a label still fits over a small panel. */
 const MIN_CELL = 240;
 /** The pngs come from the pull request's code, so one far bigger than any case is refused. */
 const MAX_PIXELS = 4096 * 4096;
+const SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-/** A png as RGBA flattened over white, which is how the suite measures it too. */
+/**
+ * A png as RGBA flattened over white, which is how the suite measures it too.
+ * The size is read from the IHDR chunk first, which a png has to start with,
+ * since decoding a small file that claims to be huge already takes gigabytes.
+ */
 export function readPng(bytes) {
-  const png = PNG.sync.read(bytes);
-  if (png.width * png.height > MAX_PIXELS) {
-    throw new Error(`a png of ${png.width} x ${png.height} is bigger than any case`);
+  const b = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (b.length < 24 || !b.subarray(0, 8).equals(SIGNATURE) || b.toString('latin1', 12, 16) !== 'IHDR') {
+    throw new Error('not a png');
   }
+  const [width, height] = [b.readUInt32BE(16), b.readUInt32BE(20)];
+  if (width * height > MAX_PIXELS) {
+    throw new Error(`a png of ${width} x ${height} is bigger than any case`);
+  }
+  const png = PNG.sync.read(b);
   const { data } = png;
   for (let i = 0; i < data.length; i += 4) {
     const a = data[i + 3];
@@ -207,10 +221,9 @@ export function cutPlan({ width, height, dpr = 1, focus = null, weight = null })
     const [y0, y1] = span(focus.y0 - m, focus.y1 + m, MIN_CUT.h * dpr, height);
     [x, y, w, h] = [x0, y0, x1 - x0, y1 - y0];
   }
+  const over = Math.max(w / MAX.w, h / MAX.h);
   const scale =
-    w > MAX_W
-      ? 1 / Math.ceil(w / MAX_W)
-      : Math.max(1, Math.min(MAX_SCALE, Math.floor(Math.min(TARGET / w, TARGET / h))));
+    over > 1 ? 1 / Math.ceil(over) : Math.max(1, Math.min(MAX_SCALE, Math.floor(Math.min(TARGET / w, TARGET / h))));
   return { x, y, w, h, scale, cut: w < width || h < height, most };
 }
 
