@@ -1,0 +1,86 @@
+name: Pictures on a PR
+
+# A comment with `/picture <case>` on a pull request, or `/picture <case> dpr=2`,
+# gets canvas, main and the pull request side by side, and where each differs
+# from canvas. Anyone who can comment can ask, the author too, up to ten times
+# a day per pull request. The limit is counted from the bot's own replies, so
+# nothing is stored.
+#
+# issue_comment runs this file as it is on main, with main's token, whoever
+# commented and wherever the pull request comes from. So the pull request's
+# code is never checked out here. Its images are only read, in a job whose
+# token cannot write, and the job that posts never opens them.
+on:
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  picture:
+    name: Make the picture
+    if: >-
+      github.event.issue.pull_request && contains(github.event.comment.body, '/picture') && github.event.comment.user.type != 'Bot'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      reply: ${{ steps.picture.outputs.reply }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      # Only pngjs and Playwright are needed, and no install script of any
+      # dependency has to run for them.
+      - run: npm ci --ignore-scripts
+
+      # The labels are drawn in the same Chromium the render tests use.
+      - run: npx playwright install chromium --no-shell --with-deps
+
+      - id: picture
+        run: node scripts/pr-bot.mjs picture --out reply
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - uses: actions/upload-artifact@v7
+        if: steps.picture.outputs.reply == 'true'
+        with:
+          name: pr-picture-reply
+          path: reply/
+          retention-days: 1
+
+  post:
+    name: Post the picture
+    needs: picture
+    if: needs.picture.outputs.reply == 'true'
+    runs-on: ubuntu-latest
+    # contents: write puts the picture on the pr-pictures branch, which is
+    # where its url points. Nothing else is written to the repository.
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: pr-picture-reply
+          path: reply
+
+      - run: node scripts/pr-bot.mjs post --from reply
+        env:
+          GH_TOKEN: ${{ github.token }}
