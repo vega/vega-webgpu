@@ -19,6 +19,12 @@ export interface Plan {
 
 export const THRESHOLD: number;
 
+/** How many blocks are over the threshold, and the worst one. */
+export interface BlockSummary {
+  over: number;
+  worst: number;
+}
+
 export function pixelsOff(canvas: Uint8Array, webgpu: Uint8Array): number;
 
 export function cutPlan(input: {
@@ -36,11 +42,14 @@ export function makePicture(input: {
   mainCanvas?: Uint8Array | null;
   dpr?: number;
   names?: { main?: string; pr?: string };
+  threshold?: number;
+  quad?: boolean;
 }): Promise<{
   png: Uint8Array;
   plan: Plan;
   size: { width: number; height: number };
   refMoved: boolean;
   off: { main: number | null; pr: number };
+  blocks: null | { main: BlockSummary | null; pr: BlockSummary };
   changed: number | null;
 }>;

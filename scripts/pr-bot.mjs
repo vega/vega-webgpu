@@ -45,6 +45,7 @@ import {
   nearCases,
   parsePicture,
   pictureBudget,
+  pictureCommand,
   readRunDir,
 } from './pr-renders.mjs';
 
@@ -196,6 +197,7 @@ async function pagesRun(entry) {
     cases: cleanCases(manifest),
     images,
     url: `${GALLERY}?run=${entry.id}`,
+    pngUrl: name => (images[name] ? `${RUNS}png/${images[name]}.png` : null),
     // a png fetch fails now and then on its own, so each gets a second try
     png: async name => {
       let last;
@@ -237,7 +239,7 @@ async function mainRun(base, dpr) {
   const a = ci && (await artifact(ci.id, dpr));
   const run = a && download(a);
   if (run) {
-    return { ...run, sha: base, from: 'ci', wanted: base, url: ci.html_url };
+    return { ...run, sha: base, from: 'ci', wanted: base, url: ci.html_url, artifact: a };
   }
   if (index?.runs[0]) {
     return { ...(await pagesRun(index.runs[0])), from: 'newest', wanted: base };
@@ -376,7 +378,10 @@ async function pixelsOffEach(cmp, main, prRun) {
   return px;
 }
 
-const USAGE = 'A command looks like `/picture stroke-joins`, or `/picture stroke-joins dpr=2` for the finer grid.';
+const USAGE =
+  'A command looks like `/picture stroke-joins`, or `/picture stroke-joins dpr=2` for the finer grid. ' +
+  '`threshold=10` marks only pixels more than 10 levels off, and `quad` compares blocks of 2 x 2 scene pixels, ' +
+  'as the worst block measure does.';
 
 async function picture() {
   const t = await target();
@@ -400,7 +405,7 @@ async function picture() {
     return;
   }
 
-  const asked = `> /picture ${cmd.name}${cmd.dpr === 2 ? ' dpr=2' : ''}`;
+  const asked = `> ${pictureCommand(cmd)}`;
   const head = (await api(`/pulls/${t.pr}`)).head.sha;
   const run = await prCiRun(head);
   if (!run || run.status !== 'completed') {
@@ -439,6 +444,8 @@ async function picture() {
     mainCanvas: onMain ? await main.png(`${c.file}-canvas.png`) : null,
     dpr: cmd.dpr,
     names: { main: main ? short(main.sha) : '', pr: short(head) },
+    threshold: cmd.threshold,
+    quad: cmd.quad,
   });
 
   const label = caseLabel(c, prRun.cases);
@@ -462,11 +469,18 @@ async function picture() {
   if (pic.refMoved) {
     lines.push('canvas moved in this PR, so main is measured against the canvas it had.');
   }
-  const pxOff = pic.off.main === null ? `${pic.off.pr}` : `${pic.off.main} → ${pic.off.pr}`;
+  const both = ({ main: m, pr }) => (m === null ? `${pr}` : `${m} → ${pr}`);
+  const over = cmd.threshold;
   lines.push(
-    `Against canvas${pic.off.main === null ? '' : ', main and then this PR'}: ${pxOff} px off by more than 3, ` +
+    `Against canvas${pic.off.main === null ? '' : ', main and then this PR'}: ${both(pic.off)} px off by more than ${over}, ` +
+      (pic.blocks
+        ? `${both({ main: pic.blocks.main?.over ?? null, pr: pic.blocks.pr.over })} blocks over ${over}, `
+        : '') +
       `worst block ${move(before?.quad, c.quad, 1)}, mean ${move(before?.mean, c.mean, 2)}. ` +
-      'Red marks a pixel off by more than 3 levels on a channel.',
+      (pic.blocks
+        ? `Red marks a block of 2 x 2 scene pixels whose average is more than ${over} levels off on a channel, ` +
+          'the way the worst block measure compares, so a single antialiased edge pixel does not show.'
+        : `Red marks a pixel off by more than ${over} levels on a channel.`),
   );
   const p = pic.plan;
   const sizeNote = [];
@@ -484,6 +498,19 @@ async function picture() {
   if (sizeNote.length) {
     lines.push(sizeNote.join(' '));
   }
+  const links = ['[the picture at full size]({{picture}})'];
+  const mainPng = name => (onMain ? (main.pngUrl?.(`${c.file}-${name}.png`) ?? null) : null);
+  if (mainPng('webgpu') && mainPng('canvas')) {
+    links.push(`main's [webgpu](${mainPng('webgpu')}) and [canvas](${mainPng('canvas')}) png in the gallery`);
+  } else if (onMain && main.artifact) {
+    links.push(
+      `main's pngs in the [${main.artifact.name} artifact](${main.artifact.url}) of [its CI run](${main.url})`,
+    );
+  }
+  links.push(
+    `this PR's in the ${a ? `[${a.name} artifact](${a.url})` : 'images'} of [CI run ${run.id}](${run.html_url})`,
+  );
+  lines.push(`Links: ${links.join(', ')}.`);
   lines.push(`Picture ${budget.used + 1} of ${PICTURES_PER_DAY} on this PR in the last 24 hours.`);
   leave(
     {

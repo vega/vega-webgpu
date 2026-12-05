@@ -88,9 +88,19 @@ export function commentBody(input: {
   prCases?: Map<string, Case>;
   px?: Map<string, { before: number | null; after: number | null }>;
 }): string;
-export function parsePicture(
-  body: unknown,
-): null | { error: string; name?: never } | { name: string; dpr: number; error?: never };
+export const THRESHOLD: number;
+
+/** A `/picture` command that reads. */
+export interface PictureCommand {
+  name: string;
+  dpr: number;
+  threshold: number;
+  quad: boolean;
+  error?: never;
+}
+
+export function parsePicture(body: unknown): null | { error: string; name?: never } | PictureCommand;
+export function pictureCommand(cmd: PictureCommand): string;
 export function pictureBudget(
   comments: IssueComment[],
   now?: number,

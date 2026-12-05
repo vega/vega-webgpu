@@ -12,7 +12,9 @@ import {
   findCase,
   parsePicture,
   pictureBudget,
+  pictureCommand,
 } from '../../scripts/pr-renders.mjs';
+import type { PictureCommand } from '../../scripts/pr-renders.mjs';
 
 /**
  * The bot on pull requests decides everything from manifests, png hashes and
@@ -60,13 +62,31 @@ test('a command is read from the first line that starts with it', () => {
   expect(parsePicture('looks off\n/picture stroke-joins dpr=2\n/picture bar')).toEqual({
     name: 'stroke-joins',
     dpr: 2,
+    threshold: 3,
+    quad: false,
   });
-  expect(parsePicture('/picture scene-symbol-shapes')).toEqual({ name: 'scene-symbol-shapes', dpr: 1 });
+  expect(parsePicture('/picture scene-symbol-shapes')).toEqual({
+    name: 'scene-symbol-shapes',
+    dpr: 1,
+    threshold: 3,
+    quad: false,
+  });
   expect(parsePicture('what does /picture do?')).toBeNull();
   expect(parsePicture('> /picture bar')).toBeNull();
   expect(parsePicture('/picture')?.error).toContain('name of a case');
   expect(parsePicture('/picture bar dpr=3')?.error).toContain('dpr 1 and 2');
   expect(parsePicture('/picture bar <img src=x>')?.error).not.toContain('<img');
+});
+
+test('a command can set the threshold and compare blocks', () => {
+  const cmd = (body: string) => parsePicture(body) as PictureCommand;
+  expect(parsePicture('/picture bar threshold=10 quad')).toEqual({ name: 'bar', dpr: 1, threshold: 10, quad: true });
+  expect(parsePicture('/picture quad bar threshold=0')).toEqual({ name: 'bar', dpr: 1, threshold: 0, quad: true });
+  for (const bad of ['threshold=255', 'threshold=-1', 'threshold=2.5', 'threshold=', 'quad=2', 'quads']) {
+    expect(parsePicture(`/picture bar ${bad}`)?.error, bad).toBeTruthy();
+  }
+  expect(pictureCommand(cmd('/picture bar dpr=2 threshold=3'))).toBe('/picture bar dpr=2');
+  expect(pictureCommand(cmd('/picture bar quad threshold=8'))).toBe('/picture bar threshold=8 quad');
 });
 
 const budgets = { diff: 0.008, tile: 0.35, mean: 10, bias: 2, flat: 3 };
@@ -247,4 +267,32 @@ test('the picture puts canvas, main and the pull request over where each differs
   expect(pic.plan.scale).toBe(4);
   const out = PNG.sync.read(Buffer.from(pic.png));
   expect([out.width, out.height]).toEqual([16 + 3 * (240 + 16), 16 + 2 * (50 + 120 + 16)]);
+});
+
+test('the threshold decides what counts as off', async () => {
+  const pic = await makePicture({
+    canvas: square(10),
+    main: square(14),
+    mainCanvas: square(10),
+    pr: square(11),
+    threshold: 250,
+  });
+  // white against the blue is 215 levels on the red channel
+  expect(pic.off).toEqual({ main: 0, pr: 0 });
+  expect(pic.blocks).toBeNull();
+});
+
+test('quad marks blocks of two scene pixels the way the worst block measure compares them', async () => {
+  const pic = await makePicture({
+    canvas: square(10),
+    main: square(14),
+    mainCanvas: square(10),
+    pr: square(11),
+    threshold: 100,
+    quad: true,
+  });
+  expect(pic.off).toEqual({ main: 80, pr: 20 });
+  // one pixel over leaves each block on the two edges half blue, so half the 215 levels
+  expect(pic.blocks).toEqual({ main: { over: 20, worst: 215 }, pr: { over: 10, worst: 107.5 } });
+  expect(RenderMeasures.deltas(PNG.sync.read(square(11)), PNG.sync.read(square(10)), 2).quad).toBe(107.5);
 });

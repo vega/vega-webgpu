@@ -28,6 +28,8 @@ export const PICTURE_MARK = '<!-- render-picture -->';
 /** Marks the reply that says the limit is reached, so it is said once. */
 export const LIMIT_MARK = '<!-- render-picture-limit -->';
 export const PICTURES_PER_DAY = 10;
+/** A pixel off by more than this on some channel counts as off, as on the pictures made by hand. */
+export const THRESHOLD = 3;
 /** Who posts with the workflow token. */
 export const BOT_LOGIN = 'github-actions[bot]';
 
@@ -392,7 +394,10 @@ export function commentBody({ run, main, cmp, prCases, px = new Map() }) {
     `/picture ${name} dpr=2`,
     '```',
     '',
-    `Anyone can ask, up to ${PICTURES_PER_DAY} pictures per PR a day.`,
+    `Red marks a pixel more than ${THRESHOLD} levels off canvas. \`threshold=10\` marks only the ones more than 10 ` +
+      'off, and `quad` compares blocks of 2 x 2 scene pixels, as the worst block measure does, so single edge ' +
+      'pixels drop out. ' +
+      `Anyone can ask, up to ${PICTURES_PER_DAY} pictures per PR a day.`,
     '',
     [
       `The images of [CI run ${run.id}](${run.url})${links.length ? `: ${links.join(', ')}` : ''}.`,
@@ -408,7 +413,7 @@ export function commentBody({ run, main, cmp, prCases, px = new Map() }) {
 /**
  * The command in a comment, from the first line that starts with `/picture`.
  * `null` when there is none, `{ error }` when it does not read, and
- * `{ name, dpr }` otherwise.
+ * `{ name, dpr, threshold, quad }` otherwise.
  */
 export function parsePicture(body) {
   const line = String(body ?? '')
@@ -420,20 +425,42 @@ export function parsePicture(body) {
   }
   let name = null;
   let dpr = 1;
+  let threshold = THRESHOLD;
+  let quad = false;
   for (const word of line.split(/\s+/).slice(1)) {
     const d = /^dpr=(\d+)$/.exec(word);
+    const t = /^threshold=(.*)$/.exec(word);
     if (d) {
       dpr = Number(d[1]);
       if (dpr !== 1 && dpr !== 2) {
         return { error: 'CI renders at dpr 1 and 2 only.' };
       }
+    } else if (t) {
+      threshold = /^\d{1,3}$/.test(t[1]) ? Number(t[1]) : NaN;
+      if (!(threshold <= 254)) {
+        return { error: 'A threshold is a whole number of levels from 0 to 254.' };
+      }
+    } else if (word === 'quad') {
+      quad = true;
     } else if (!name && isName(word)) {
       name = word;
     } else {
       return { error: `I do not know what \`${isName(word) ? word : '…'}\` means here.` };
     }
   }
-  return name ? { name, dpr } : { error: 'It needs the name of a case.' };
+  return name ? { name, dpr, threshold, quad } : { error: 'It needs the name of a case.' };
+}
+
+/** The command as it would be typed, with only the options that differ from the defaults. */
+export function pictureCommand(cmd) {
+  return [
+    `/picture ${cmd.name}`,
+    cmd.dpr === 2 ? 'dpr=2' : '',
+    cmd.threshold !== THRESHOLD ? `threshold=${cmd.threshold}` : '',
+    cmd.quad ? 'quad' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 }
 
 /**

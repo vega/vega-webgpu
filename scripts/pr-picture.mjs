@@ -12,9 +12,12 @@
  */
 import { Buffer } from 'node:buffer';
 import { PNG } from 'pngjs';
+import { THRESHOLD } from './pr-renders.mjs';
 
-/** A pixel off by more than this on some channel counts as differing, as on the pictures made by hand. */
-export const THRESHOLD = 3;
+export { THRESHOLD };
+
+/** The side of a block the worst block measure averages, in scene pixels. */
+const { BLOCK_SCENE_PX } = globalThis.RenderMeasures;
 
 const PAD = 16;
 const LABEL = 50;
@@ -99,6 +102,40 @@ const union = (a, b) =>
     : (a ?? b ?? null);
 
 const count = (err, threshold) => err.reduce((n, v) => (v > threshold ? n + 1 : n), 0);
+
+/**
+ * The difference of each block of `side` pixels a side, from the average of
+ * each channel over the block, which is how the worst block measure compares.
+ * One antialiased edge pixel on the other side of a rounding boundary averages
+ * out, and a mark in the wrong place or colour does not. Each pixel gets its
+ * block's value in `map`. A block cut off at the right or bottom edge gets
+ * none, since the measure leaves it out too.
+ */
+export function blockMap(a, b, w, h, side) {
+  const map = new Float64Array(w * h);
+  const blocks = [];
+  for (let y = 0; y + side <= h; y += side) {
+    for (let x = 0; x + side <= w; x += side) {
+      let worst = 0;
+      for (let c = 0; c < 3; c++) {
+        let sa = 0;
+        let sb = 0;
+        for (let dy = 0; dy < side; dy++) {
+          for (let dx = 0; dx < side; dx++) {
+            sa += channel(a, x + dx, y + dy, c);
+            sb += channel(b, x + dx, y + dy, c);
+          }
+        }
+        worst = Math.max(worst, Math.abs(sa - sb) / (side * side));
+      }
+      blocks.push(worst);
+      for (let dy = 0; dy < side; dy++) {
+        map.fill(worst, (y + dy) * w + x, (y + dy) * w + x + side);
+      }
+    }
+  }
+  return { map, blocks: Float64Array.from(blocks) };
+}
 
 /** How many pixels of a webgpu png are off from its canvas png by more than THRESHOLD, the count the pictures show. */
 export function pixelsOff(canvas, webgpu) {
@@ -213,8 +250,9 @@ export function cut(img, p) {
 }
 
 /**
- * Where two pngs differ, in red that deepens with the difference, over a faint
- * copy of `ghost` so it can be told what the red is on.
+ * Where two pngs differ by more than `threshold`, in red that deepens with the
+ * difference, over a faint copy of `ghost` so it can be told what the red is
+ * on. `err` is a pixel's own difference or its block's, see `blockMap`.
  */
 export function heat(err, ghost, w, h, threshold) {
   const data = Buffer.alloc(w * h * 4, 255);
@@ -223,7 +261,7 @@ export function heat(err, ghost, w, h, threshold) {
     const y = (p - x) / w;
     const v = err[p];
     if (v > threshold) {
-      const level = Math.min(255, 110 + v * 4);
+      const level = Math.min(255, Math.round(110 + v * 4));
       data[p * 4 + 1] = 255 - level;
       data[p * 4 + 2] = 255 - level;
       continue;
@@ -307,8 +345,21 @@ async function draw({ width, height, cells }, pw, ph) {
  *
  * When canvas moved, main is measured against its own canvas, as the comment's
  * numbers are, and that canvas takes the place of the change map.
+ *
+ * `threshold` is how far off a pixel has to be to count and be marked. With
+ * `quad` the maps compare blocks of two scene pixels a side instead, as the
+ * worst block measure does, see `blockMap`.
  */
-export async function makePicture({ canvas, pr, main = null, mainCanvas = null, dpr = 1, names = {} }) {
+export async function makePicture({
+  canvas,
+  pr,
+  main = null,
+  mainCanvas = null,
+  dpr = 1,
+  names = {},
+  threshold = THRESHOLD,
+  quad = false,
+}) {
   const C = readPng(canvas);
   const P = readPng(pr);
   const M = main ? readPng(main) : null;
@@ -326,11 +377,21 @@ export async function makePicture({ canvas, pr, main = null, mainCanvas = null, 
 
   const focus =
     union(change && bounds(change, w, h, 0), refMoved ? bounds(moved, w, h, 0) : null) ??
-    union(bounds(prErr, w, h, THRESHOLD), mainErr && bounds(mainErr, w, h, THRESHOLD));
+    union(bounds(prErr, w, h, threshold), mainErr && bounds(mainErr, w, h, threshold));
   const plan = cutPlan({ width: w, height: h, dpr, focus, weight: change ?? prErr });
   const panel = img => cut(img, plan);
-  const map = (err, ghost, threshold) => cut(heat(err, ghost, w, h, threshold), plan);
-  const off = err => `${count(err, THRESHOLD)} px off by more than ${THRESHOLD}`;
+  const map = (err, ghost, t) => cut(heat(err, ghost, w, h, t), plan);
+
+  const side = BLOCK_SCENE_PX * dpr;
+  const prBlocks = quad ? blockMap(P, C, w, h, side) : null;
+  const mainBlocks = quad && M ? blockMap(M, mainRef, w, h, side) : null;
+  const summary = b => b && { over: count(b.blocks, threshold), worst: b.blocks.reduce((m, v) => Math.max(m, v), 0) };
+  const off = (err, b) => {
+    const s = summary(b);
+    return s
+      ? `${s.over} blocks over ${threshold}, worst ${s.worst.toFixed(1)}`
+      : `${count(err, threshold)} px off by more than ${threshold}`;
+  };
 
   const columns = [
     {
@@ -347,14 +408,18 @@ export async function makePicture({ canvas, pr, main = null, mainCanvas = null, 
       top: { title: 'main', sub: names.main ?? '', image: panel(M) },
       bottom: {
         title: refMoved ? 'main vs canvas on main' : 'main vs canvas',
-        sub: off(mainErr),
-        image: map(mainErr, mainRef, THRESHOLD),
+        sub: off(mainErr, mainBlocks),
+        image: map(mainBlocks?.map ?? mainErr, mainRef, threshold),
       },
     });
   }
   columns.push({
     top: { title: 'this PR', sub: names.pr ?? '', image: panel(P) },
-    bottom: { title: 'this PR vs canvas', sub: off(prErr), image: map(prErr, C, THRESHOLD) },
+    bottom: {
+      title: 'this PR vs canvas',
+      sub: off(prErr, prBlocks),
+      image: map(prBlocks?.map ?? prErr, C, threshold),
+    },
   });
 
   const first = columns[0].top.image;
@@ -371,7 +436,8 @@ export async function makePicture({ canvas, pr, main = null, mainCanvas = null, 
     plan,
     size: { width: w, height: h },
     refMoved,
-    off: { main: mainErr ? count(mainErr, THRESHOLD) : null, pr: count(prErr, THRESHOLD) },
+    off: { main: mainErr ? count(mainErr, threshold) : null, pr: count(prErr, threshold) },
+    blocks: quad ? { main: summary(mainBlocks), pr: summary(prBlocks) } : null,
     changed: change ? count(change, 0) : null,
   };
 }
