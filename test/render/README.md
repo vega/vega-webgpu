@@ -90,6 +90,14 @@ Live reports the same measures, computed in the browser by `compare-core.js` rat
 
 A fixture can be viewed live as well as a spec. It has no spec to run, so `scene-fixture.js` hands the stored scenegraph straight to a renderer, which is the same code the suite drives.
 
+## On a pull request
+
+Once CI is done on a pull request, `pr-renders.yml` keeps one comment on it that lists the cases whose webgpu png differs from main's, with the pixels off canvas and the gated measures before and after. It compares hashes with the gallery's run of the main commit CI tested the pull request on, so nothing is built twice. When canvas changed too, as with a vega bump, the comment says the reference moved, and a change to most of the corpus, as with a Playwright bump, is called that rather than listed.
+
+A comment with `/picture <case>` or `/picture <case> dpr=2` gets canvas, main and the pull request side by side, with where each differs from canvas under them, from `pr-pictures.yml`. A big case is cut to where it changed, and the picture is never bigger than 1920 x 1080. When the change does not fit, it shows the part that changed most, pixel for pixel. Red marks a pixel more than 3 levels off on a channel. `threshold=<n>` changes that, and `quad` marks blocks of two scene pixels a side by their average instead, the way `quad` above compares, so a single antialiased edge pixel does not show. Anyone can ask, up to ten pictures a day each over all pull requests, counted from the bot's own replies. Who can push here is not limited. The gallery records dpr 1 only, so main at dpr 2 comes from main's own CI run, which keeps its images for 14 days. The pictures are stored on the `pr-pictures` branch, which the bot creates the first time and rebuilds as one commit on every picture, with only those of the last 30 days.
+
+Both workflows run main's code with main's token, also for a fork, and only read the pull request's images. `scripts/pr-bot.mjs` does the work, and runs by hand with `--pr`, `--body`, `--images` and `--dry-run`.
+
 ## Overrides
 
 A budget above the default is an exception and carries the measured number and the reason in a comment beside it. They live in `scenes.ts` for fixtures and `specs.ts` for specs.
