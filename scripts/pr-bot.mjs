@@ -4,20 +4,20 @@
  *
  *   node scripts/pr-bot.mjs comment [--out <dir>] [--pr 68] [--run <id>] [--images <dir>]
  *   node scripts/pr-bot.mjs picture [--out <dir>] [--pr 68 --body "/picture stroke-joins"] [--images <dir>] [--main-images <dir>]
- *   node scripts/pr-bot.mjs post --from <dir> [--pr 68] [--dry-run]
+ *   node scripts/pr-bot.mjs post --from <dir> [--pr 68 --body "/picture stroke-joins" --user <id>] [--dry-run]
  *
  * `comment` and `picture` only read: the pull request's CI images, main's runs
- * in the gallery and the comments on the pull request. They leave what to post
+ * in the gallery and the comments of the last day. They leave what to post
  * in --out, as reply.json and picture.png. `post` is the only part that writes
  * to GitHub, and it runs in a job of its own that never opens the images, since
  * those come out of the pull request's code. It takes the pull request from the
  * event rather than from reply.json for the same reason.
  *
  * In a workflow the pull request and the comment come from the event. By hand,
- * --pr and --body stand in for them, --images and --main-images read unzipped
- * render-images artifacts instead of downloading them, and --dry-run prints
- * what `post` would do. The token is GH_TOKEN or GITHUB_TOKEN, and artifacts
- * download with gh, which reads GH_TOKEN as well.
+ * --pr, --body and --user, the commenter's id, stand in for them, --images and
+ * --main-images read unzipped render-images artifacts instead of downloading
+ * them, and --dry-run prints what `post` would do. The token is GH_TOKEN or
+ * GITHUB_TOKEN, and artifacts download with gh, which reads GH_TOKEN as well.
  */
 import { Buffer } from 'node:buffer';
 import { execFileSync } from 'node:child_process';
@@ -30,8 +30,7 @@ import {
   COMMENT_MARK,
   GALLERY,
   KEEP_DAYS,
-  LIMIT_MARK,
-  PICTURE_MARK,
+  PICTURE_SIZE,
   PICTURES_PER_DAY,
   ROWS,
   RUNS,
@@ -42,12 +41,14 @@ import {
   findCase,
   isName,
   limitBody,
+  limitMark,
   mainNote,
   nearCases,
   parsePicture,
   pictureBudget,
   pictureCommand,
   pictureKept,
+  pictureMark,
   picturePath,
   readRunDir,
   trusted,
@@ -292,16 +293,16 @@ async function target() {
     runId: arg('run') ? Number(arg('run')) : null,
     comment: {
       body: arg('body') ?? '',
-      user: { login: 'local', type: 'User' },
+      user: { login: 'local', id: Number(arg('user')) || 0, type: 'User' },
       author_association: args.includes('--maintainer') ? 'MEMBER' : 'NONE',
     },
   };
 }
 
-/** The bot's comments of the last day, which is all the daily limit reads. */
-async function recentComments(pr) {
+/** The comments of the last day on all issues and pull requests, which is all the daily limit reads. */
+async function recentComments() {
   const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-  return all(`/issues/${pr}/comments?since=${since}`);
+  return all(`/issues/comments?since=${since}`);
 }
 
 /* ------------------------------------------------------------- the build */
@@ -419,7 +420,7 @@ async function admit(t) {
     log('  No command in the comment.');
     return null;
   }
-  const budget = trusted(t.comment) ? null : pictureBudget(await recentComments(t.pr), Date.now());
+  const budget = trusted(t.comment) ? null : pictureBudget(await recentComments(), t.comment.user?.id, Date.now());
   if (budget && !budget.allowed) {
     if (budget.notify) {
       leave({ kind: 'limit', pr: t.pr, body: limitBody() });
@@ -547,7 +548,11 @@ async function picture() {
   if (p.cut) {
     sizeNote.push(
       `Cut to x ${p.x} to ${p.x + p.w} and y ${p.y} to ${p.y + p.h} of ${pic.size.width} x ${pic.size.height}, ` +
-        (p.most ? 'where main and this PR differ most, since they differ almost everywhere.' : 'around what changed.'),
+        (p.most
+          ? 'where main and this PR differ most, since they differ almost everywhere.'
+          : p.part
+            ? 'where this PR changed most, since the whole change does not fit.'
+            : 'around what changed.'),
     );
   }
   if (p.scale > 1) {
@@ -572,7 +577,7 @@ async function picture() {
   );
   lines.push(`Links: ${links.join(', ')}.`);
   if (budget) {
-    lines.push(`Picture ${budget.used + 1} of ${PICTURES_PER_DAY} on this PR in the last 24 hours.`);
+    lines.push(`Picture ${budget.used + 1} of ${PICTURES_PER_DAY} for you in the last 24 hours.`);
   }
   leave(
     {
@@ -682,13 +687,21 @@ async function send(pr, body, existing = null) {
   log(`  ${existing ? 'Edited the comment' : 'Commented'} on #${pr}.`);
 }
 
-/** A reply's own text, without the marks only `post` sets, and short enough for a comment. */
-const plain = text =>
-  String(text ?? '')
-    .replaceAll(COMMENT_MARK, '')
-    .replaceAll(PICTURE_MARK, '')
-    .replaceAll(LIMIT_MARK, '')
-    .slice(0, 60000);
+/**
+ * A reply's own text, short enough for a comment, and with no html comment
+ * left in it, since the marks only `post` sets are html comments. Taking one
+ * out can join the text around it into a new one, so it goes on until none is left.
+ */
+function plain(text) {
+  let s = String(text ?? '');
+  while (s.includes('<!--')) {
+    s = s.replaceAll('<!--', '');
+  }
+  return s.slice(0, 60000);
+}
+
+/** Width and height from the header of a png, which is all `post` reads of the picture. */
+const pngSize = bytes => ({ w: bytes.readUInt32BE(16), h: bytes.readUInt32BE(20) });
 
 async function post() {
   const dir = resolve(arg('from') ?? 'reply');
@@ -721,11 +734,12 @@ async function post() {
   }
   // the commenter is taken from the event, not from the reply
   const free = trusted(t.comment);
+  const user = t.comment?.user?.id;
   // counted again here, in case other commands were answered while this one was made
-  const budget = free ? null : pictureBudget(await recentComments(t.pr), Date.now());
+  const budget = free ? null : pictureBudget(await recentComments(), user, Date.now());
   if (reply.kind === 'limit' || (budget && !budget.allowed)) {
     if (budget?.notify) {
-      await send(t.pr, `${LIMIT_MARK}\n${limitBody()}`);
+      await send(t.pr, `${limitMark(user)}\n${limitBody()}`);
     }
     return;
   }
@@ -738,9 +752,13 @@ async function post() {
     if (bytes.length > MAX_PICTURE_BYTES) {
       throw new Error(`picture.png has ${bytes.length} bytes, more than a picture is allowed.`);
     }
+    const size = pngSize(bytes);
+    if (size.w > PICTURE_SIZE.w || size.h > PICTURE_SIZE.h) {
+      throw new Error(`picture.png is ${size.w} x ${size.h}, bigger than a picture is allowed.`);
+    }
     body = body.replaceAll('{{picture}}', await upload(t.pr, bytes));
   }
-  await send(t.pr, free ? body : `${PICTURE_MARK}\n${body}`);
+  await send(t.pr, free ? body : `${pictureMark(user)}\n${body}`);
 }
 
 const commands = { comment, gate, picture, post };

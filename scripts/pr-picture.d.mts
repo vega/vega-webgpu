@@ -15,6 +15,7 @@ export interface Plan {
   scale: number;
   cut: boolean;
   most: boolean;
+  part: boolean;
 }
 
 export const THRESHOLD: number;
@@ -33,7 +34,10 @@ export function cutPlan(input: {
   dpr?: number;
   focus?: Box | null;
   weight?: ArrayLike<number> | null;
+  columns?: number;
 }): Plan;
+
+export function panelFit(columns: number): { w: number; h: number };
 
 export function makePicture(input: {
   canvas: Uint8Array;

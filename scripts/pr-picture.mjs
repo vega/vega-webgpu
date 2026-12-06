@@ -6,13 +6,14 @@
  *
  * A big case is cut to where it changed, since the whole chart shrinks the
  * difference to nothing in a comment. A small one is enlarged, so a single
- * pixel can be seen. The pixels are worked out here with pngjs, and only the
- * labels go through a browser, because nothing else here draws text. The
- * comment on a pull request counts pixels with the same code.
+ * pixel can be seen. The whole picture stays within full HD. The pixels are
+ * worked out here with pngjs, and only the labels go through a browser,
+ * because nothing else here draws text. The comment on a pull request counts
+ * pixels with the same code.
  */
 import { Buffer } from 'node:buffer';
 import { PNG } from 'pngjs';
-import { THRESHOLD } from './pr-renders.mjs';
+import { PICTURE_SIZE, THRESHOLD } from './pr-renders.mjs';
 
 export { THRESHOLD };
 
@@ -28,14 +29,9 @@ const MARGIN = 24;
 const MIN_CUT = { w: 200, h: 140 };
 /** The cut of a case that changed nearly everywhere, in css pixels. */
 const WINDOW = { w: 320, h: 220 };
-/**
- * A panel is enlarged up to TARGET in device pixels, and shrunk once wider or
- * taller than MAX. The case comes from the pull request, so both sides are
- * capped, or a tall made up case would give a picture of many megabytes.
- */
+/** A panel is enlarged up to TARGET in device pixels, see panelFit for how big it gets. */
 const TARGET = 420;
 const MAX_SCALE = 4;
-const MAX = { w: 1200, h: 900 };
 /** The narrowest cell, so a label still fits over a small panel. */
 const MIN_CELL = 240;
 /** The pngs come from the pull request's code, so one far bigger than any case is refused. */
@@ -160,6 +156,24 @@ export function pixelsOff(canvas, webgpu) {
   return count(errorMap(a, b, w, h), THRESHOLD);
 }
 
+/**
+ * The largest panel for `columns` columns of two panels each, so the whole
+ * picture fits in PICTURE_SIZE. Both sides are capped, since the case comes
+ * from the pull request and a tall made up one would give a picture of many
+ * megabytes otherwise.
+ */
+export function panelFit(columns) {
+  return {
+    w: Math.floor((PICTURE_SIZE.w - PAD) / columns - PAD),
+    h: Math.floor((PICTURE_SIZE.h - PAD) / 2 - LABEL - PAD),
+  };
+}
+
+/** Where a `len` long window around the middle of `lo..hi` starts, kept inside `start..start + size`. */
+function around(lo, hi, len, start, size) {
+  return Math.max(start, Math.min(start + size - len, Math.floor((lo + hi) / 2 - len / 2)));
+}
+
 /** One side of the cut: the change plus its margin, at least `min` long, kept inside `0..size`. */
 function span(lo, hi, min, size) {
   const len = Math.min(size, Math.ceil(Math.max(hi - lo, min)));
@@ -168,11 +182,11 @@ function span(lo, hi, min, size) {
 }
 
 /**
- * The `w` x `h` window with the most weight in it, from a summed-area table.
- * It steps a few pixels at a time, which finds the same place for a window
- * hundreds of pixels wide.
+ * The `w` x `h` window with the most weight in it, inside `area`, from a
+ * summed-area table. It steps a few pixels at a time, which finds the same
+ * place for a window hundreds of pixels wide.
  */
-export function densest(weight, width, height, w, h) {
+export function densest(weight, width, height, w, h, area = { x: 0, y: 0, w: width, h: height }) {
   const stride = width + 1;
   const sat = new Float64Array(stride * (height + 1));
   for (let y = 0; y < height; y++) {
@@ -185,9 +199,9 @@ export function densest(weight, width, height, w, h) {
   const sum = (x, y) =>
     sat[(y + h) * stride + x + w] - sat[y * stride + x + w] - sat[(y + h) * stride + x] + sat[y * stride + x];
   const step = 4;
-  let best = { x0: 0, y0: 0, s: -1 };
-  for (let y = 0; y + h <= height; y += step) {
-    for (let x = 0; x + w <= width; x += step) {
+  let best = { x0: area.x, y0: area.y, s: -1 };
+  for (let y = area.y; y + h <= area.y + area.h; y += step) {
+    for (let x = area.x; x + w <= area.x + area.w; x += step) {
       const s = sum(x, y);
       if (s > best.s) {
         best = { x0: x, y0: y, s };
@@ -202,29 +216,44 @@ export function densest(weight, width, height, w, h) {
  * `focus` is the box of what changed, null when nothing did. A change over most
  * of a big case, which a dependency bump makes, cuts nothing that way, so then
  * the cut is the window where `weight` is largest, which is where main and the
- * pull request differ most. `most` says it was cut that way.
+ * pull request differ most. `most` says it was cut that way. A change bigger
+ * than a panel shows the part of it where `weight` is largest, pixel for
+ * pixel, rather than all of it shrunk. `part` says it was cut that way.
+ * `columns` is how many panels go side by side.
  */
-export function cutPlan({ width, height, dpr = 1, focus = null, weight = null }) {
+export function cutPlan({ width, height, dpr = 1, focus = null, weight = null, columns = 3 }) {
+  const fit = panelFit(columns);
   let x = 0;
   let y = 0;
   let w = width;
   let h = height;
   let most = false;
+  let part = false;
   const big = width > BIG.w * dpr || height > BIG.h * dpr;
   const spread = focus && focus.x1 - focus.x0 > width * 0.6 && focus.y1 - focus.y0 > height * 0.6;
   if (big && spread && weight) {
-    const box = densest(weight, width, height, Math.min(width, WINDOW.w * dpr), Math.min(height, WINDOW.h * dpr));
-    [x, y, w, h, most] = [box.x0, box.y0, box.x1 - box.x0, box.y1 - box.y0, true];
-  } else if (big && focus) {
+    const ww = Math.min(width, WINDOW.w * dpr, fit.w);
+    const wh = Math.min(height, WINDOW.h * dpr, fit.h);
+    const box = densest(weight, width, height, ww, wh);
+    [x, y, w, h, most] = [box.x0, box.y0, ww, wh, true];
+  } else if (focus && (big || width > fit.w || height > fit.h)) {
     const m = MARGIN * dpr;
     const [x0, x1] = span(focus.x0 - m, focus.x1 + m, MIN_CUT.w * dpr, width);
     const [y0, y1] = span(focus.y0 - m, focus.y1 + m, MIN_CUT.h * dpr, height);
     [x, y, w, h] = [x0, y0, x1 - x0, y1 - y0];
   }
-  const over = Math.max(w / MAX.w, h / MAX.h);
-  const scale =
-    over > 1 ? 1 / Math.ceil(over) : Math.max(1, Math.min(MAX_SCALE, Math.floor(Math.min(TARGET / w, TARGET / h))));
-  return { x, y, w, h, scale, cut: w < width || h < height, most };
+  if (focus && (w > fit.w || h > fit.h)) {
+    const pw = Math.min(w, fit.w);
+    const ph = Math.min(h, fit.h);
+    const box = weight
+      ? densest(weight, width, height, pw, ph, { x, y, w, h })
+      : { x0: around(focus.x0, focus.x1, pw, x, w), y0: around(focus.y0, focus.y1, ph, y, h) };
+    [x, y, w, h, part] = [box.x0, box.y0, pw, ph, true];
+  }
+  const over = Math.max(w / fit.w, h / fit.h);
+  const up = Math.floor(Math.min(TARGET / w, TARGET / h, fit.w / w, fit.h / h));
+  const scale = over > 1 ? 1 / Math.ceil(over) : Math.max(1, Math.min(MAX_SCALE, up));
+  return { x, y, w, h, scale, cut: w < width || h < height, most, part };
 }
 
 /** The planned part of an image, enlarged pixel for pixel or shrunk by averaging. */
@@ -391,7 +420,7 @@ export async function makePicture({
   const focus =
     union(change && bounds(change, w, h, 0), refMoved ? bounds(moved, w, h, 0) : null) ??
     union(bounds(prErr, w, h, threshold), mainErr && bounds(mainErr, w, h, threshold));
-  const plan = cutPlan({ width: w, height: h, dpr, focus, weight: change ?? prErr });
+  const plan = cutPlan({ width: w, height: h, dpr, focus, weight: change ?? prErr, columns: M ? 3 : 2 });
   const panel = img => cut(img, plan);
   const map = (err, ghost, t) => cut(heat(err, ghost, w, h, t), plan);
 

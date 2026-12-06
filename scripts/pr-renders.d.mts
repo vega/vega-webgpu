@@ -64,9 +64,10 @@ export interface IssueComment {
 export const GALLERY: string;
 export const RUNS: string;
 export const COMMENT_MARK: string;
-export const PICTURE_MARK: string;
-export const LIMIT_MARK: string;
+export function pictureMark(user: number | null | undefined): string;
+export function limitMark(user: number | null | undefined): string;
 export const PICTURES_PER_DAY: number;
+export const PICTURE_SIZE: { w: number; h: number };
 export const BOT_LOGIN: string;
 
 export function hashOf(bytes: Uint8Array): string;
@@ -108,6 +109,7 @@ export function picturePath(pr: number, bytes: Uint8Array, now?: number): string
 export function pictureKept(path: string, now?: number): boolean;
 export function pictureBudget(
   comments: IssueComment[],
+  user: number | null | undefined,
   now?: number,
 ): { used: number; left: number; allowed: boolean; notify: boolean };
 export function limitBody(): string;

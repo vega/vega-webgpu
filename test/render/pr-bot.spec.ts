@@ -1,19 +1,20 @@
 import { expect, test } from '@playwright/test';
 import { PNG } from 'pngjs';
-import { cutPlan, makePicture, pixelsOff } from '../../scripts/pr-picture.mjs';
+import { cutPlan, makePicture, panelFit, pixelsOff } from '../../scripts/pr-picture.mjs';
 import {
   BOT_LOGIN,
   COMMENT_MARK,
-  LIMIT_MARK,
-  PICTURE_MARK,
+  PICTURE_SIZE,
   cleanCases,
   commentBody,
   compareRuns,
   findCase,
+  limitMark,
   parsePicture,
   pictureBudget,
   pictureCommand,
   pictureKept,
+  pictureMark,
   picturePath,
   trusted,
 } from '../../scripts/pr-renders.mjs';
@@ -28,16 +29,18 @@ import type { PictureCommand } from '../../scripts/pr-renders.mjs';
 const now = Date.parse('2026-12-05T12:00:00Z');
 const hoursAgo = (h: number) => new Date(now - h * 60 * 60 * 1000).toISOString();
 const bot = (body: string, h: number) => ({ user: { login: BOT_LOGIN, type: 'Bot' }, body, created_at: hoursAgo(h) });
-const pictures = (n: number, h = 1) => Array.from({ length: n }, () => bot(`${PICTURE_MARK}\n> /picture bar`, h));
+const me = 4242;
+const pictures = (n: number, h = 1, user = me) =>
+  Array.from({ length: n }, () => bot(`${pictureMark(user)}\n> /picture bar`, h));
 
 test.describe('the daily picture limit', () => {
   test('nine pictures today leave one more', () => {
-    expect(pictureBudget(pictures(9), now)).toEqual({ used: 9, left: 1, allowed: true, notify: false });
+    expect(pictureBudget(pictures(9), me, now)).toEqual({ used: 9, left: 1, allowed: true, notify: false });
   });
 
   test('the tenth reaches it, and the bot says so once', () => {
-    expect(pictureBudget(pictures(10), now)).toEqual({ used: 10, left: 0, allowed: false, notify: true });
-    expect(pictureBudget([...pictures(10), bot(`${LIMIT_MARK}\nlimit`, 0.5)], now)).toEqual({
+    expect(pictureBudget(pictures(10), me, now)).toEqual({ used: 10, left: 0, allowed: false, notify: true });
+    expect(pictureBudget([...pictures(10), bot(`${limitMark(me)}\nlimit`, 0.5)], me, now)).toEqual({
       used: 10,
       left: 0,
       allowed: false,
@@ -46,18 +49,29 @@ test.describe('the daily picture limit', () => {
   });
 
   test('a reply older than a day no longer counts, and neither does a limit said back then', () => {
-    const comments = [...pictures(7, 2), ...pictures(3, 25), bot(`${LIMIT_MARK}\nlimit`, 26)];
-    expect(pictureBudget(comments, now)).toEqual({ used: 7, left: 3, allowed: true, notify: false });
-    expect(pictureBudget([...comments, ...pictures(3, 1)], now).notify).toBe(true);
+    const comments = [...pictures(7, 2), ...pictures(3, 25), bot(`${limitMark(me)}\nlimit`, 26)];
+    expect(pictureBudget(comments, me, now)).toEqual({ used: 7, left: 3, allowed: true, notify: false });
+    expect(pictureBudget([...comments, ...pictures(3, 1)], me, now).notify).toBe(true);
+  });
+
+  test('each person has their own ten over all pull requests, and is told on their own', () => {
+    const comments = [...pictures(10, 1, 7), bot(`${limitMark(7)}\nlimit`, 0.5), ...pictures(4, 1, 42)];
+    expect(pictureBudget(comments, me, now)).toEqual({ used: 0, left: 10, allowed: true, notify: false });
+    expect(pictureBudget(comments, 42, now).used).toBe(4);
+    expect(pictureBudget([...comments, ...pictures(10)], me, now).notify).toBe(true);
   });
 
   test('only the bot counts, and only its replies to commands', () => {
     const comments = [
       ...pictures(9),
-      { user: { login: 'someone', type: 'User' }, body: `${PICTURE_MARK} copied from above`, created_at: hoursAgo(1) },
+      {
+        user: { login: 'someone', type: 'User' },
+        body: `${pictureMark(me)} copied from above`,
+        created_at: hoursAgo(1),
+      },
       bot(`${COMMENT_MARK}\nthe comment that is edited on every push`, 1),
     ];
-    expect(pictureBudget(comments, now).allowed).toBe(true);
+    expect(pictureBudget(comments, me, now).allowed).toBe(true);
   });
 });
 
@@ -241,6 +255,7 @@ test('a big case is cut to where it changed, and a small one is enlarged', () =>
     scale: 2,
     cut: true,
     most: false,
+    part: false,
   });
   expect(cutPlan({ width: 330, height: 320, focus: { x0: 0, y0: 0, x1: 4, y1: 4 } })).toEqual({
     x: 0,
@@ -250,9 +265,21 @@ test('a big case is cut to where it changed, and a small one is enlarged', () =>
     scale: 1,
     cut: false,
     most: false,
+    part: false,
   });
   expect(cutPlan({ width: 80, height: 60 }).scale).toBe(4);
-  expect(cutPlan({ width: 2600, height: 1800, focus: { x0: 0, y0: 0, x1: 2600, y1: 1800 } }).scale).toBe(1 / 3);
+});
+
+test('a change bigger than a panel shows its part pixel for pixel, and an unchanged big case is shrunk', () => {
+  const fit = panelFit(3);
+  expect(16 + 3 * (fit.w + 16)).toBeLessThanOrEqual(PICTURE_SIZE.w);
+  expect(16 + 2 * (50 + fit.h + 16)).toBeLessThanOrEqual(PICTURE_SIZE.h);
+  const p = cutPlan({ width: 2600, height: 1800, focus: { x0: 100, y0: 100, x1: 1500, y1: 1700 } });
+  expect([p.w, p.h, p.scale, p.part]).toEqual([fit.w, fit.h, 1, true]);
+  expect(p.x >= 100 - 24 && p.x + p.w <= 1500 + 24 && p.y >= 100 - 24 && p.y + p.h <= 1700 + 24).toBe(true);
+  const whole = cutPlan({ width: 2600, height: 1800 });
+  expect(whole.scale).toBe(1 / 5);
+  expect(whole.w * whole.scale).toBeLessThanOrEqual(fit.w);
 });
 
 test('a big case that changed almost everywhere is cut to where it changed most', () => {
@@ -334,8 +361,38 @@ test('a png that claims to be huge is refused before it is decoded', () => {
   expect(() => pixelsOff(Buffer.from('not a png at all, just text'), square(10))).toThrow('not a png');
 });
 
-test('a tall case is shrunk to fit, not only a wide one', () => {
+test('a tall case is cut to fit, not only a wide one', () => {
+  const fit = panelFit(3);
   const p = cutPlan({ width: 1000, height: 16000, focus: { x0: 400, y0: 0, x1: 500, y1: 16000 } });
-  expect(p.scale).toBe(1 / 18);
-  expect(p.h * p.scale).toBeLessThanOrEqual(900);
+  expect([p.h, p.scale, p.part]).toEqual([fit.h, 1, true]);
+  expect(p.y).toBe(8000 - Math.ceil(fit.h / 2));
+  const whole = cutPlan({ width: 1000, height: 16000 });
+  expect(whole.h * whole.scale).toBeLessThanOrEqual(fit.h);
+});
+
+/** A white png with a blue box from x0, y0 to x1, y1. */
+function box(width: number, height: number, [x0, y0, x1, y1]: number[]) {
+  const png = new PNG({ width, height });
+  png.data.fill(255);
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      png.data.set([40, 90, 160, 255], (y * width + x) * 4);
+    }
+  }
+  return PNG.sync.write(png);
+}
+
+test('a big change at dpr 2 still gives a picture within full HD', async () => {
+  const canvas = box(1800, 1200, [100, 100, 1000, 700]);
+  const pic = await makePicture({
+    canvas,
+    main: canvas,
+    mainCanvas: canvas,
+    pr: box(1800, 1200, [104, 104, 1004, 704]),
+    dpr: 2,
+  });
+  expect([pic.plan.part, pic.plan.scale]).toEqual([true, 1]);
+  const out = PNG.sync.read(Buffer.from(pic.png));
+  expect(out.width).toBeLessThanOrEqual(PICTURE_SIZE.w);
+  expect(out.height).toBeLessThanOrEqual(PICTURE_SIZE.h);
 });

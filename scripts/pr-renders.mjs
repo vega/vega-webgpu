@@ -23,11 +23,16 @@ export const RUNS = 'https://vega.github.io/vega-webgpu/test/render/runs/';
 
 /** Marks the bot's comment on a pull request, which it edits on every push. */
 export const COMMENT_MARK = '<!-- render-changes -->';
-/** Marks each reply to a `/picture` command, which is what the daily limit counts. */
-export const PICTURE_MARK = '<!-- render-picture -->';
-/** Marks the reply that says the limit is reached, so it is said once. */
-export const LIMIT_MARK = '<!-- render-picture-limit -->';
+/**
+ * Marks each reply to a `/picture` command with the id of who asked, which is
+ * what the daily limit counts. The id, since a login can be renamed.
+ */
+export const pictureMark = user => `<!-- render-picture user=${Number(user) || 0} -->`;
+/** Marks the reply that says the limit is reached, so each person is told once. */
+export const limitMark = user => `<!-- render-picture-limit user=${Number(user) || 0} -->`;
 export const PICTURES_PER_DAY = 10;
+/** The largest picture, which is full HD, so it shows whole on a usual screen. */
+export const PICTURE_SIZE = { w: 1920, h: 1080 };
 /** A pixel off by more than this on some channel counts as off, as on the pictures made by hand. */
 export const THRESHOLD = 3;
 /** Who posts with the workflow token. */
@@ -403,7 +408,7 @@ export function commentBody({ run, main, cmp, prCases, px = new Map() }) {
     `Red marks a pixel more than ${THRESHOLD} levels off canvas. \`threshold=10\` marks only the ones more than 10 ` +
       'off, and `quad` compares blocks of 2 x 2 scene pixels, as the worst block measure does, so single edge ' +
       'pixels drop out. ' +
-      `Anyone can ask, up to ${PICTURES_PER_DAY} pictures per PR a day.`,
+      `Anyone can ask, up to ${PICTURES_PER_DAY} pictures a day, over all PRs.`,
     '',
     [
       `The images of [CI run ${run.id}](${run.url})${links.length ? `: ${links.join(', ')}` : ''}.`,
@@ -471,8 +476,7 @@ export function pictureCommand(cmd) {
 
 /**
  * Whether a comment comes from someone who can push here. They ask without the
- * limit, and their replies go without the mark it counts, so ten junk comments
- * from anyone else can not keep the reviewers from pictures for a day.
+ * limit, and their replies go without the mark it counts.
  */
 export function trusted(comment) {
   return TRUSTED.includes(comment?.author_association);
@@ -490,21 +494,22 @@ export function pictureKept(path, now = Date.now()) {
 }
 
 /**
- * How many pictures are left on a pull request today, from the bot's own
- * replies over the last 24 hours, so nothing has to be stored anywhere.
- * Every reply to a command counts, the ones that could not be made too, so a
- * run of bad commands is limited as well. `notify` is whether the reply that
- * says so is still due.
+ * How many pictures `user` has left today, from the bot's own replies over the
+ * last 24 hours, so nothing has to be stored anywhere. It counts over all pull
+ * requests, or a second pull request would be ten more. Every reply to a
+ * command counts, the ones that could not be made too, so a run of bad
+ * commands is limited as well. `notify` is whether the reply that says so is
+ * still due.
  *
- * `comments` are the issue comments of the pull request as the API lists them.
+ * `comments` are the issue comments of the repository as the API lists them.
  */
-export function pictureBudget(comments, now = Date.now()) {
+export function pictureBudget(comments, user, now = Date.now()) {
   const day = 24 * 60 * 60 * 1000;
   const recent = comments.filter(
     c => c?.user?.login === BOT_LOGIN && typeof c.body === 'string' && now - Date.parse(c.created_at) < day,
   );
-  const used = recent.filter(c => c.body.includes(PICTURE_MARK)).length;
-  const told = recent.some(c => c.body.includes(LIMIT_MARK));
+  const used = recent.filter(c => c.body.includes(pictureMark(user))).length;
+  const told = recent.some(c => c.body.includes(limitMark(user)));
   return {
     used,
     left: Math.max(0, PICTURES_PER_DAY - used),
@@ -516,8 +521,9 @@ export function pictureBudget(comments, now = Date.now()) {
 /** The reply once the limit is reached, without its mark. */
 export function limitBody() {
   return (
-    `That is ${PICTURES_PER_DAY} pictures on this PR in the last 24 hours, which is the limit, so I stop here for now. ` +
-    'Replies to commands that did not work count too. Ask again tomorrow, or take the images from the CI run. ' +
+    `That is ${PICTURES_PER_DAY} pictures for you in the last 24 hours, over all PRs, which is the limit, ` +
+    'so I stop here for now. Replies to commands that did not work count too. ' +
+    'Ask again tomorrow, or take the images from the CI run. ' +
     'Who can push here is not limited.'
   );
 }
