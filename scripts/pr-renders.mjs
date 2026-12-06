@@ -51,6 +51,8 @@ export const ROWS = 30;
 const MAX_CASES = 1000;
 /** Pictures older than this go from the pictures branch on the next upload. */
 export const KEEP_DAYS = 30;
+/** All pictures on the pictures branch together stay within this, the oldest go first. */
+export const BRANCH_BYTES = 500 * 1024 * 1024;
 /** Who can push here asks without the daily limit. */
 const TRUSTED = ['OWNER', 'MEMBER', 'COLLABORATOR'];
 
@@ -491,6 +493,41 @@ export function picturePath(pr, bytes, now = Date.now()) {
 export function pictureKept(path, now = Date.now()) {
   const m = /^\d+\/(\d{4}-\d{2}-\d{2})-[0-9a-f]{16}\.png$/.exec(path);
   return !!m && m[1] >= new Date(now - KEEP_DAYS * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+/**
+ * The pictures that stay on the pictures branch next to a new one of `size`
+ * bytes: those of the last KEEP_DAYS days, newest first, as long as all of
+ * them together stay within BRANCH_BYTES. `files` are tree entries with path
+ * and size, as the recursive tree listing gives them.
+ */
+export function keptPictures(files, size, now = Date.now()) {
+  const day = f => f.path.slice(f.path.indexOf('/') + 1, f.path.indexOf('/') + 11);
+  const newest = files
+    .filter(f => pictureKept(f.path, now))
+    .sort((a, b) => day(b).localeCompare(day(a)) || a.path.localeCompare(b.path));
+  const kept = [];
+  let total = size;
+  for (const f of newest) {
+    total += f.size ?? 0;
+    if (total > BRANCH_BYTES) {
+      break;
+    }
+    kept.push(f);
+  }
+  return kept;
+}
+
+/**
+ * Text for a code span in a comment, as one line of printable ascii without
+ * backticks. An error can quote the pull request's png, and a backtick or an
+ * empty line in it would end the span and let the rest mention someone.
+ */
+export function codeText(text) {
+  return String(text ?? '')
+    .replace(/[^!-_a-~]+/g, ' ')
+    .trim()
+    .slice(0, 200);
 }
 
 /**

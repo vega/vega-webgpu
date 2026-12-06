@@ -3,12 +3,15 @@ import { PNG } from 'pngjs';
 import { cutPlan, makePicture, panelFit, pixelsOff } from '../../scripts/pr-picture.mjs';
 import {
   BOT_LOGIN,
+  BRANCH_BYTES,
   COMMENT_MARK,
   PICTURE_SIZE,
   cleanCases,
+  codeText,
   commentBody,
   compareRuns,
   findCase,
+  keptPictures,
   limitMark,
   parsePicture,
   pictureBudget,
@@ -92,6 +95,26 @@ test('a picture is stored under its day, and the ones older than 30 days are dro
   expect([day(0), day(29), day(30), day(31)].map(p => pictureKept(p, now))).toEqual([true, true, true, false]);
   expect(pictureKept('README.md', now)).toBe(false);
   expect(pictureKept('../68/2026-12-05-0123456789abcdef.png', now)).toBe(false);
+});
+
+test('the pictures branch keeps the newest that fit in 500 MB, the oldest go first', () => {
+  const mb = 1024 * 1024;
+  const file = (pr: number, d: number, size: number) => ({
+    path: picturePath(pr, new Uint8Array([pr, d]), now - d * 24 * 60 * 60 * 1000),
+    size,
+  });
+  const files = [file(1, 31, mb), file(2, 20, 200 * mb), file(3, 5, 200 * mb), file(4, 0, 97 * mb)];
+  // the one of 31 days ago goes anyway, and with 5 MB more the one of 20 days ago no longer fits
+  expect(keptPictures(files, mb, now).map(f => f.path.split('/')[0])).toEqual(['4', '3', '2']);
+  expect(keptPictures(files, 5 * mb, now).map(f => f.path.split('/')[0])).toEqual(['4', '3']);
+  expect(keptPictures([...files, { path: 'README.md', size: 10 }], mb, now)).toHaveLength(3);
+  expect(BRANCH_BYTES).toBe(500 * mb);
+});
+
+test('an error quoted in a reply cannot end its code span', () => {
+  expect(codeText('Unsupported critical chunk type A`@x')).toBe('Unsupported critical chunk type A @x');
+  expect(codeText('Unsupported critical chunk type \n\n@x')).toBe('Unsupported critical chunk type @x');
+  expect(codeText('x'.repeat(500))).toHaveLength(200);
 });
 
 test('a manifest is not read past a thousand cases', () => {
@@ -359,6 +382,12 @@ test('a png that claims to be huge is refused before it is decoded', () => {
   expect(() => pixelsOff(huge, huge)).toThrow('12000 x 12000 is bigger than any case');
   expect(Date.now() - start).toBeLessThan(1000);
   expect(() => pixelsOff(Buffer.from('not a png at all, just text'), square(10))).toThrow('not a png');
+});
+
+test('an interlaced png is refused, since pngjs does not bound how far it inflates one', () => {
+  const interlaced = Buffer.from(square(10));
+  interlaced[28] = 1;
+  expect(() => pixelsOff(interlaced, square(10))).toThrow('an interlaced png');
 });
 
 test('a tall case is cut to fit, not only a wide one', () => {

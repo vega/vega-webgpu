@@ -45,12 +45,16 @@ const SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
  */
 export function readPng(bytes) {
   const b = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (b.length < 24 || !b.subarray(0, 8).equals(SIGNATURE) || b.toString('latin1', 12, 16) !== 'IHDR') {
+  if (b.length < 29 || !b.subarray(0, 8).equals(SIGNATURE) || b.toString('latin1', 12, 16) !== 'IHDR') {
     throw new Error('not a png');
   }
   const [width, height] = [b.readUInt32BE(16), b.readUInt32BE(20)];
   if (width * height > MAX_PIXELS) {
     throw new Error(`a png of ${width} x ${height} is bigger than any case`);
+  }
+  // pngjs bounds the inflate by the image size only when the png is not interlaced
+  if (b[28] !== 0) {
+    throw new Error('an interlaced png, which the render tests do not write');
   }
   const png = PNG.sync.read(b);
   const { data } = png;

@@ -27,6 +27,7 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   BOT_LOGIN,
+  BRANCH_BYTES,
   COMMENT_MARK,
   GALLERY,
   KEEP_DAYS,
@@ -36,10 +37,12 @@ import {
   RUNS,
   caseLabel,
   cleanCases,
+  codeText,
   commentBody,
   compareRuns,
   findCase,
   isName,
+  keptPictures,
   limitBody,
   limitMark,
   mainNote,
@@ -47,7 +50,6 @@ import {
   parsePicture,
   pictureBudget,
   pictureCommand,
-  pictureKept,
   pictureMark,
   picturePath,
   readRunDir,
@@ -407,7 +409,7 @@ const USAGE =
   'as the worst block measure does.';
 
 /** A picture bigger than this is not put up, whatever the case looks like. */
-const MAX_PICTURE_BYTES = 3 * 1024 * 1024;
+const MAX_PICTURE_BYTES = 5 * 1024 * 1024;
 
 /**
  * The command of the comment and the pictures left today, null for a trusted
@@ -498,7 +500,7 @@ async function picture() {
       quad: cmd.quad,
     });
   } catch (err) {
-    reply(`${asked}\n\nThe pngs of this case could not be made into a picture: \`${err.message.slice(0, 200)}\``);
+    reply(`${asked}\n\nThe pngs of this case could not be made into a picture: \`${codeText(err.message) || '?'}\``);
     return;
   }
   if (pic.png.length > MAX_PICTURE_BYTES) {
@@ -593,8 +595,10 @@ async function picture() {
 
 const NOTE =
   '# Pictures for pull requests\n\nThe pictures the render bot posts on pull requests, from `scripts/pr-bot.mjs`. ' +
-  'Nothing here is built or merged. The branch is one commit, rebuilt on every picture with the ones of the last ' +
-  `${KEEP_DAYS} days, so older ones are gone from the comments that showed them.\n`;
+  'Nothing here is built or merged. Each picture is a commit of its own, of at most ' +
+  `${MAX_PICTURE_BYTES / 1024 / 1024} MB. Once a picture is older than ${KEEP_DAYS} days, or all of them together ` +
+  `would go over ${BRANCH_BYTES / 1024 / 1024} MB, the branch is rebuilt as one commit without the oldest, so ` +
+  'those are gone from the comments that showed them.\n';
 
 /** The commit the pictures branch is on, null before the first picture. */
 async function branchHead() {
@@ -608,17 +612,55 @@ async function branchHead() {
   }
 }
 
-/** The files of a commit on the pictures branch, as tree entries. */
-async function branchFiles(commit) {
+/** The tree of a commit on the pictures branch, and its files as tree entries with their sizes. */
+async function branchTree(commit) {
   const { tree } = await api(`/git/commits/${commit}`);
-  return (await api(`/git/trees/${tree.sha}?recursive=1`)).tree.filter(e => e.type === 'blob');
+  const files = (await api(`/git/trees/${tree.sha}?recursive=1`)).tree.filter(e => e.type === 'blob');
+  return { tree: tree.sha, files };
+}
+
+/** A GraphQL call, which answers 200 with `errors` when it fails. */
+async function graphql(query, variables) {
+  const res = await api(`${API}/graphql`, { method: 'POST', body: { query, variables } });
+  if (res.errors?.length) {
+    throw new Error(`GraphQL: ${res.errors.map(e => e.message).join(', ')}`.slice(0, 300));
+  }
+  return res.data;
 }
 
 /**
- * Puts a picture on the branch and returns its url. The branch is one commit
- * without parents, rebuilt each time from the pictures of the last KEEP_DAYS
- * days and the new one, and moved there by force. So it does not grow with
- * every picture a fork can ask for, and a clone only fetches what is kept.
+ * Moves the branch from `before` to `commit`, which does not follow from it.
+ * updateRefs only does that while the branch is still at `before`, so no
+ * picture put up in the meantime is dropped. False when the branch moved, and
+ * the caller builds again from where it is now.
+ */
+async function moveBranch(before, commit) {
+  try {
+    const { node_id: id } = await api('');
+    await graphql(
+      'mutation($id: ID!, $refs: [RefUpdate!]!) { updateRefs(input: { repositoryId: $id, refUpdates: $refs }) { clientMutationId } }',
+      { id, refs: [{ name: `refs/heads/${BRANCH}`, beforeOid: before, afterOid: commit, force: true }] },
+    );
+    return true;
+  } catch (err) {
+    log(`  updateRefs did not move ${BRANCH}: ${err.message}`);
+  }
+  // either the branch moved or updateRefs is not there for this token, and only the first moves the head
+  if ((await branchHead()) !== before) {
+    return false;
+  }
+  await api(`/git/refs/heads/${BRANCH}`, { method: 'PATCH', body: { sha: commit, force: true } });
+  return true;
+}
+
+/**
+ * Puts a picture on the branch and returns its url. Each picture is a commit
+ * on top of the branch, and the move fails when another picture got there
+ * first, so a picture a reply already links to is never dropped. Only when a
+ * picture is older than KEEP_DAYS days, or all of them together would go over
+ * BRANCH_BYTES, is the branch rebuilt as one commit without parents with the
+ * newest that fit. So it does not grow with every picture a fork can ask for,
+ * and a clone only fetches what is kept.
  */
 async function upload(pr, bytes) {
   const path = picturePath(pr, bytes);
@@ -631,46 +673,60 @@ async function upload(pr, bytes) {
     method: 'POST',
     body: { content: bytes.toString('base64'), encoding: 'base64' },
   });
-  for (let attempt = 0; attempt < 4; attempt++) {
+  const entry = { path, mode: '100644', type: 'blob', sha: blob.sha };
+  const message = `chore: picture for pull request ${pr}`;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    if (attempt) {
+      await delay(500 * attempt);
+    }
     const head = await branchHead();
-    const files = head ? await branchFiles(head) : [];
+    const { tree, files } = head ? await branchTree(head) : { tree: null, files: [] };
     if (files.some(e => e.path === path)) {
       return url;
     }
-    const note =
-      files.find(e => e.path === 'README.md')?.sha ??
-      (await api('/git/blobs', { method: 'POST', body: { content: NOTE, encoding: 'utf-8' } })).sha;
-    const entries = [
-      { path: 'README.md', sha: note },
-      ...files.filter(e => pictureKept(e.path)),
-      { path, sha: blob.sha },
-    ].map(e => ({ path: e.path, mode: '100644', type: 'blob', sha: e.sha }));
-    const tree = await api('/git/trees', { method: 'POST', body: { tree: entries } });
-    const commit = await api('/git/commits', {
-      method: 'POST',
-      body: { message: `chore: picture for pull request ${pr}`, tree: tree.sha, parents: [] },
-    });
-    try {
-      if (head) {
-        await api(`/git/refs/heads/${BRANCH}`, { method: 'PATCH', body: { sha: commit.sha, force: true } });
-      } else {
-        await api('/git/refs', { method: 'POST', body: { ref: `refs/heads/${BRANCH}`, sha: commit.sha } });
+    const pictures = files.filter(e => e.path !== 'README.md');
+    const kept = keptPictures(pictures, bytes.length);
+
+    if (head && kept.length === pictures.length) {
+      const next = await api('/git/trees', { method: 'POST', body: { base_tree: tree, tree: [entry] } });
+      const commit = await api('/git/commits', { method: 'POST', body: { message, tree: next.sha, parents: [head] } });
+      try {
+        await api(`/git/refs/heads/${BRANCH}`, { method: 'PATCH', body: { sha: commit.sha, force: false } });
+        return url;
+      } catch (err) {
+        // not a fast forward, another picture moved the branch
+        if (err.status !== 422) {
+          throw err;
+        }
+        continue;
       }
+    }
+
+    const note = await api('/git/blobs', { method: 'POST', body: { content: NOTE, encoding: 'utf-8' } });
+    const entries = [
+      { path: 'README.md', mode: '100644', type: 'blob', sha: note.sha },
+      ...kept.map(e => ({ path: e.path, mode: '100644', type: 'blob', sha: e.sha })),
+      entry,
+    ];
+    const next = await api('/git/trees', { method: 'POST', body: { tree: entries } });
+    const commit = await api('/git/commits', { method: 'POST', body: { message, tree: next.sha, parents: [] } });
+    if (head) {
+      if (await moveBranch(head, commit.sha)) {
+        return url;
+      }
+      continue;
+    }
+    try {
+      await api('/git/refs', { method: 'POST', body: { ref: `refs/heads/${BRANCH}`, sha: commit.sha } });
+      return url;
     } catch (err) {
       // another picture created the branch in the meantime
       if (err.status !== 422) {
         throw err;
       }
-      continue;
-    }
-    // a picture put up at the same moment can replace this commit with one that misses it
-    await delay(1000 * (attempt + 1));
-    const now = await branchHead();
-    if (now === commit.sha || (now && (await branchFiles(now)).some(e => e.path === path))) {
-      return url;
     }
   }
-  throw new Error(`Could not keep ${path} on ${BRANCH}.`);
+  throw new Error(`Could not put ${path} on ${BRANCH}.`);
 }
 
 async function send(pr, body, existing = null) {
