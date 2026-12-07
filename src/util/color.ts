@@ -1,3 +1,4 @@
+import { color as parseColor } from 'd3-color';
 import type { SceneColor, SceneGradient } from '../types/scene.js';
 import { warnOnce } from './warn.js';
 
@@ -11,14 +12,30 @@ export function isGradient(value: SceneColor | null | undefined): value is Scene
   return typeof value === 'object' && value !== null && ('gradient' in value || 'id' in value);
 }
 
-/** Parses a CSS color string to premultiplication-ready normalized RGBA. */
+/**
+ * Parses a CSS color string to premultiplication-ready normalized RGBA. d3-color
+ * reads every form vega writes. Canvas reads the rest, like oklch() or
+ * color(display-p3 ...), which the canvas and svg renderers draw as well.
+ */
 function parse(value: string): RGBA {
-  const c = cssColor(value);
-  if (c === null) {
+  const c = parseColor(value);
+  if (c !== null) {
+    const rgb = c.rgb();
+    // d3 gives a fully transparent colour NaN channels, whatever was written, and
+    // those reach a clear value and a vertex buffer exactly as they are: a spec
+    // with a transparent background failed the frame outright.
+    return [channel(rgb.r), channel(rgb.g), channel(rgb.b), Number.isFinite(rgb.opacity) ? rgb.opacity : 0];
+  }
+  const css = cssColor(value);
+  if (css === null) {
     warnOnce('color', `[vega-webgpu] Could not parse color '${value}'.`);
     return TRANSPARENT;
   }
-  return [c[0] / 255, c[1] / 255, c[2] / 255, c[3]];
+  return [css[0] / 255, css[1] / 255, css[2] / 255, css[3]];
+}
+
+function channel(value: number): number {
+  return Number.isFinite(value) ? value / 255 : 0;
 }
 
 /** Channels 0 to 255, alpha 0 to 1. */
@@ -29,11 +46,7 @@ type Probe = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 let probe: Probe | null | undefined;
 const cssCache = new Map<string, CssColor | null>();
 
-/**
- * A 2D context to parse colours with. A worker has no document, but it can
- * have an OffscreenCanvas. Where there is neither, the renderer has no canvas
- * to draw into either, so nothing is lost by having no parser there.
- */
+/** A 2D context to parse colours with. A worker has no document, but it can have an OffscreenCanvas. */
 function probeContext(): Probe | null {
   if (probe !== undefined) {
     return probe;
@@ -44,18 +57,15 @@ function probeContext(): Probe | null {
     ctx = document.createElement('canvas').getContext('2d', options);
   } else if (typeof OffscreenCanvas !== 'undefined') {
     ctx = new OffscreenCanvas(1, 1).getContext('2d', options) as OffscreenCanvasRenderingContext2D | null;
-  } else {
-    warnOnce('colorProbe', '[vega-webgpu] Colours need a 2D canvas to be parsed, and there is none here.');
   }
   probe = ctx;
   return ctx;
 }
 
 /**
- * A colour as canvas parses it, or null when it does not. Setting fillStyle and
- * reading it back is the parser the canvas renderer draws with, so the two
- * cannot disagree about a colour. That includes the channels of a colour at zero
- * alpha, which a gradient interpolates through: rgba(255,0,0,0) fades from red.
+ * A colour as canvas parses it, or null when it does not. d3-color sets the
+ * channels of a colour at zero alpha to NaN, and a gradient interpolates
+ * through them, so a stop like rgba(255,0,0,0) fades from red on canvas.
  */
 export function cssColor(value: string): CssColor | null {
   let parsed = cssCache.get(value);
@@ -66,24 +76,12 @@ export function cssColor(value: string): CssColor | null {
   return parsed;
 }
 
-/**
- * The forms vega's scales write a colour in. Canvas reads these as exactly the
- * numbers written, so they skip the round trip, which costs three times what
- * d3-color did on a colour seen for the first time.
- */
-const PLAIN = /^(?:#[0-9a-f]{6}|rgb\(\d{1,3}, ?\d{1,3}, ?\d{1,3}\))$/i;
-
 function parseCss(value: string): CssColor | null {
-  if (PLAIN.test(value)) {
-    const plain = readCss(value);
-    // canvas clamps a channel past 255, so only an in-range one is the same either way
-    if (plain && plain[0] <= 255 && plain[1] <= 255 && plain[2] <= 255) {
-      return plain;
-    }
-  }
   const ctx = probeContext();
   if (!ctx) {
-    return null;
+    // nowhere to draw means no canvas to agree with, so d3-color decides
+    const c = parseColor(value)?.rgb();
+    return c ? [c.r, c.g, c.b, c.opacity] : null;
   }
   // an invalid colour leaves fillStyle as it was, so two starting points differ
   ctx.fillStyle = '#000000';
