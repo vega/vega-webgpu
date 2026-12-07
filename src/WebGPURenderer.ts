@@ -9,7 +9,13 @@ import { RenderQueue, type FrameTargets } from './util/renderQueue.js';
 import resize, { pixelRatio } from './util/resize.js';
 import { bufferPool } from './util/bufferManager.js';
 import { LruMap } from './util/lru.js';
-import { adapterOptions, defaultSampleCount, normalizeSampleCount, preferredColorFormat, viewOf } from './util/webgpu.js';
+import {
+  adapterOptions,
+  defaultSampleCount,
+  normalizeSampleCount,
+  preferredColorFormat,
+  viewOf,
+} from './util/webgpu.js';
 
 const viewBounds = (origin: readonly [number, number], width: number, height: number) =>
   new Bounds().set(0, 0, width, height).translate(-origin[0], -origin[1]);
@@ -348,6 +354,7 @@ export default class WebGPURenderer extends Renderer {
       this._ctx._shaderCache = {};
       this._ctx._pipelineCache = {};
       this._ctx._markCache = {};
+      this._ctx._drawState = undefined;
     }
   }
 
