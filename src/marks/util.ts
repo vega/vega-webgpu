@@ -1,7 +1,7 @@
 import { Bounds, boundContext, sceneVisit, pathRectangle, type PathSink } from 'vega-scenegraph';
 import geometryForPath, { DASH_FLATNESS } from '../path/geometryForPath.js';
 import geometryForItem, { type ItemTransform } from '../path/geometryForItem.js';
-import { BufferManager, uploadBuffer } from '../util/bufferManager.js';
+import { BufferManager, bufferPool, uploadBuffer } from '../util/bufferManager.js';
 import type { PathGeometry, Point } from '../types/geometry.js';
 import { dashPolyline, prepareDash } from '../util/dash.js';
 import {
@@ -746,7 +746,12 @@ interface MaskResources {
   strokePipeline: () => GPURenderPipeline;
   /** Paints a colour through a finished mask, one pipeline per blend mode. */
   compositeFor: (blend: string) => GPURenderPipeline;
+  /** The composite's params buffer and bind group, by colour, box and mask. */
+  groups: LruMap<string, { buffer: GPUBuffer; group: GPUBindGroup; mask: GPUTextureView }>;
 }
+
+/** Masked outline composites held across frames. */
+const MAX_MASK_GROUPS = 1024;
 
 function getMaskResources(device: GPUDevice, ctx: GPUVegaCanvasContext): MaskResources {
   return getMarkResources(ctx, '__mask', device, undefined, () => {
@@ -755,7 +760,13 @@ function getMaskResources(device: GPUDevice, ctx: GPUVegaCanvasContext): MaskRes
     // a mark pipeline in all but its shader, so a mode the blend state cannot
     // express paints the mask into a layer and is folded in from there
     const compositeFor = blendPipelines(ctx, device, 'Mask Composite', 'MaskComposite', new VertexBufferManager());
-    return { device, strokePipeline: () => coverage('normal'), compositeFor };
+    return {
+      device,
+      strokePipeline: () => coverage('normal'),
+      compositeFor,
+      // a draw queued this frame may still read an evicted one, so the pool frees it later
+      groups: new LruMap(MAX_MASK_GROUPS, ({ buffer }) => bufferPool(device).hold(buffer)),
+    };
   });
 }
 
@@ -868,32 +879,50 @@ export function enqueueMaskedOutline(
     clip: ctx._clip,
     pass: 'mask',
   });
-  const pipeline = res.compositeFor(blend);
-  const rect = segmentExtent(data, reach);
-  const params = uploadBuffer(
-    device,
-    `${target.name} Mask Params`,
-    new Float32Array([color[0], color[1], color[2], color[3], rect[0], rect[1], rect[2], rect[3]]),
-    GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-  );
   ctx._renderQueue.enqueue({
-    pipeline,
+    pipeline: res.compositeFor(blend),
     drawCounts: [6],
     vertexBuffers: [],
-    bindGroups: [
-      // the same layout as the mask pass, so the same group
-      uniforms,
-      device.createBindGroup({
-        label: `${target.name} Mask Bind Group`,
-        layout: groupLayout(device, 'mask'),
-        entries: [
-          { binding: 0, resource: viewOf(ctx._renderer.maskTexture(device)) },
-          { binding: 1, resource: { buffer: params } },
-        ],
-      }),
-    ],
+    // the same layout as the mask pass, so the same group 0
+    bindGroups: [uniforms, maskGroup(res, device, ctx, color, segmentExtent(data, reach))],
     clip: ctx._clip,
   });
+}
+
+/**
+ * The group a masked outline is composited through: the mask and its colour
+ * and box. Held by those, so an outline that has not moved does not make a
+ * buffer and a bind group every frame.
+ */
+function maskGroup(
+  res: MaskResources,
+  device: GPUDevice,
+  ctx: GPUVegaCanvasContext,
+  color: RGBA,
+  rect: [number, number, number, number],
+): GPUBindGroup {
+  const mask = viewOf(ctx._renderer.maskTexture(device));
+  const params = new Float32Array([color[0], color[1], color[2], color[3], rect[0], rect[1], rect[2], rect[3]]);
+  const key = params.join(',');
+  const held = res.groups.get(key);
+  if (held?.mask === mask) {
+    return held.group;
+  }
+  // The mask is made again when the canvas changes size, and the params are the
+  // key, so only the group is new. Held across frames by value, so the buffer
+  // cannot come from the frame pool.
+  const buffer =
+    held?.buffer ?? uploadBuffer(device, 'Mask Params', params, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, true);
+  const group = device.createBindGroup({
+    label: 'Mask Bind Group',
+    layout: groupLayout(device, 'mask'),
+    entries: [
+      { binding: 0, resource: mask },
+      { binding: 1, resource: { buffer } },
+    ],
+  });
+  res.groups.set(key, { buffer, group, mask });
+  return group;
 }
 
 /**
