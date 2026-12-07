@@ -68,31 +68,7 @@ What the code is built around. A change that goes against one of these says why 
 
 ## Code style
 
-eslint and prettier cover formatting and most of the TypeScript rules. This section is what they cannot check.
-
-### Tooling
-
-- TypeScript in strict mode (`tsconfig.json`), linted by `eslint.config.js`, formatted by `.prettierrc.json`. Line endings follow `.editorconfig` and `.gitattributes`. Do not format by hand, the pre-commit hook formats what you stage. For a single file, `npx prettier --write <file>`. In VS Code, the ESLint and Prettier extensions pick up the same config.
-- No `any` and no `@ts-ignore`, both are lint errors. Type it properly, or declare what a dependency is missing in `src/types/`.
-- `const` unless the variable is reassigned. An unused parameter's name starts with `_`.
-- Relative imports end in `.js`, like everywhere else in the code.
-
-### Structure
-
-- **Return early instead of nesting.** Handle the edge cases at the top of a function and keep the main path flat.
-- **A number that means something is a named constant** where it is defined, and other code uses the name.
-- **One exported class per file.**
-- **Loop or array method, whichever reads clearer**, except in the per-frame code above, where a plain loop over reused storage is the norm.
-
-### Naming
-
-- `camelCase` for functions and variables, `PascalCase` for classes, types and interfaces, `UPPER_SNAKE_CASE` for a module constant that holds a fixed value, like `DEFAULT_MITER_LIMIT`.
-- A name says what the thing is in vega's or canvas's terms where one exists: `strokeMiterLimit`, `bounds`, `blend`, not a new word for the same thing.
-
-### Warnings and errors
-
-- A message to the console starts with `[vega-webgpu]`.
-- A warning that could fire on every frame goes through `warnOnce` in `src/util/warn.ts`, and says what is drawn instead, like "An svg path could not be parsed and is not drawn."
+The code style is in the config, not here: [tsconfig.json](tsconfig.json), [eslint.config.js](eslint.config.js), [.prettierrc.json](.prettierrc.json) and [.editorconfig](.editorconfig). `npm run lint` and the pre-commit hook apply it.
 
 ### Comments
 
