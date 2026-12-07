@@ -4,6 +4,7 @@ import type { SceneLinePoint } from '../types/scene.js';
 import { BufferManager } from '../util/bufferManager.js';
 import { blendKey } from '../util/blend.js';
 import { Color } from '../util/color.js';
+import { FloatBlocks } from '../util/floatBlocks.js';
 import { VertexBufferManager } from '../util/vertexManager.js';
 import type { Point } from '../types/geometry.js';
 import { CURVE_SUBDIVISIONS } from '../shaders/curve.js';
@@ -38,6 +39,9 @@ interface LineResources {
   spanVertexManager: VertexBufferManager;
   /** Each curve's instances, by the list of points they were built from. */
   curves: WeakMap<SceneLinePoint[], HeldCurve>;
+  /** Where the held curves keep their instances and points. */
+  rowBlocks: FloatBlocks<Float32Array>;
+  pointBlocks: FloatBlocks<Float64Array>;
 }
 
 /** A curve's instances and the stubs its round caps are drawn on, with what they were built from. */
@@ -73,6 +77,8 @@ function getResources(device: GPUDevice, ctx: GPUVegaCanvasContext, vb: Bounds):
     return {
       spanVertexManager,
       curves: new WeakMap(),
+      rowBlocks: new FloatBlocks(length => new Float32Array(length)),
+      pointBlocks: new FloatBlocks(length => new Float64Array(length)),
       device,
       bufferManager,
       outline,
@@ -464,13 +470,15 @@ function curveInstances(res: LineResources, points: SceneLinePoint[], kind: Curv
   const stubs = new CapStubs();
   const rows = CURVES[kind].instances(points, stubs);
   // a lone batch chunk that is already a Float32Array goes up without a copy
-  const built = { kind, style, points: pointsOf(points), rows: Float32Array.from(rows), stubs: stubs.done() };
+  const packed = res.rowBlocks.take(rows.length);
+  packed.set(rows);
+  const built = { kind, style, points: pointsOf(res, points), rows: packed, stubs: stubs.done() };
   res.curves.set(points, built);
   return built;
 }
 
-function pointsOf(points: SceneLinePoint[]): Float64Array {
-  const out = new Float64Array(points.length * 3);
+function pointsOf(res: LineResources, points: SceneLinePoint[]): Float64Array {
+  const out = res.pointBlocks.take(points.length * 3);
   for (let i = 0; i < points.length; i++) {
     const p = points[i];
     out[i * 3] = p.x || 0;
