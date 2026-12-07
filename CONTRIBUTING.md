@@ -2,7 +2,9 @@
 
 vega-webgpu draws vega's scenegraph with WebGPU, and vega's canvas renderer is the reference for every pixel. Most of the work here is finding where the two differ and making this side match.
 
-This file is how to set up, where things are, the rules for code and comments, and what a pull request needs. What the render suite measures is in [test/render/README.md](test/render/README.md), and releasing is in [Release.md](Release.md). Agents start at [AGENTS.md](AGENTS.md), and everything here applies to them too.
+This file is how to set up, where things are, the principles and the code style, and what a pull request needs. What the render suite measures is in [test/render/README.md](test/render/README.md), and releasing is in [Release.md](Release.md). Agents start at [AGENTS.md](AGENTS.md), and everything here applies to them too.
+
+Like every Vega project, this one follows the Vega organization's [code of conduct](https://github.com/vega/.github/blob/main/CODE_OF_CONDUCT.md) and [governance](https://github.com/vega/.github/blob/main/project-docs/GOVERNANCE.md).
 
 ## Setup
 
@@ -55,21 +57,52 @@ Generated, so do not edit them by hand:
 - The `*-variants.json` fixtures in `test/render/scenes`, by `npm run variants`. Change the matrix in `scripts/variant-scenes.mjs`, run it, then measure the budgets in `scenes.ts` again.
 - `site/<version>/` and `site/versions.js`, by `npm run pages` and the release script.
 
-## Code
+## Principles
 
-- TypeScript in strict mode (`tsconfig.json`), linted by `eslint.config.js`, formatted by `.prettierrc.json`. Line endings follow `.editorconfig` and `.gitattributes`. The pre-commit hook formats what you stage. For a single file, `npx prettier --write <file>`.
+What the code is built around. A change that goes against one of these says why in the PR.
+
+- **Canvas is the reference.** Draw what vega's canvas renderer draws, with its defaults. Where canvas itself is wrong, the fix belongs in vega: the case is skipped as `upstream` and the defect is not copied.
+- **Use vega's code where it exists.** Paint order, bounds, picking and events, path parsing, curves, symbol shapes and text drawing come from vega-scenegraph. What it exports is imported, not copied, and typed in `src/types/vega-scenegraph.d.ts`.
+- **Bad input does not break the frame.** An item a mark cannot draw is skipped with a warning. NaN, Infinity, zero sizes or a broken image do not throw, do not lose the device and do not smear across the frame. `robustness.spec.ts` holds that with the fixtures in `test/render/scenes-hostile`.
+- **The frame is the hot path.** Code that runs for every item on every frame does not allocate what it can reuse, like the shared scratch array in `src/marks/util.ts`.
+
+## Code style
+
+eslint and prettier cover formatting and most of the TypeScript rules. This section is what they cannot check.
+
+### Tooling
+
+- TypeScript in strict mode (`tsconfig.json`), linted by `eslint.config.js`, formatted by `.prettierrc.json`. Line endings follow `.editorconfig` and `.gitattributes`. Do not format by hand, the pre-commit hook formats what you stage. For a single file, `npx prettier --write <file>`. In VS Code, the ESLint and Prettier extensions pick up the same config.
+- No `any` and no `@ts-ignore`, both are lint errors. Type it properly, or declare what a dependency is missing in `src/types/`.
+- `const` unless the variable is reassigned. An unused parameter's name starts with `_`.
 - Relative imports end in `.js`, like everywhere else in the code.
-- What vega-scenegraph exports is imported, not copied. Add what you use to `src/types/vega-scenegraph.d.ts`.
-- A number that means something is a named constant where it is defined, and other code uses the name.
+
+### Structure
+
+- **Return early instead of nesting.** Handle the edge cases at the top of a function and keep the main path flat.
+- **A number that means something is a named constant** where it is defined, and other code uses the name.
+- **One exported class per file.**
+- **Loop or array method, whichever reads clearer**, except in the per-frame code above, where a plain loop over reused storage is the norm.
+
+### Naming
+
+- `camelCase` for functions and variables, `PascalCase` for classes, types and interfaces, `UPPER_SNAKE_CASE` for a module constant that holds a fixed value, like `DEFAULT_MITER_LIMIT`.
+- A name says what the thing is in vega's or canvas's terms where one exists: `strokeMiterLimit`, `bounds`, `blend`, not a new word for the same thing.
+
+### Warnings and errors
+
+- A message to the console starts with `[vega-webgpu]`.
+- A warning that could fire on every frame goes through `warnOnce` in `src/util/warn.ts`, and says what is drawn instead, like "An svg path could not be parsed and is not drawn."
 
 ### Comments
 
 A comment is for the next person who reads the code. These rules exist so a review does not have to catch them.
 
-- **Say why, not what.** The code already says what it does. A comment says what the code cannot: why it is done this way, which canvas behaviour it copies, what goes wrong with the obvious alternative.
+- **Only why, never what.** The code already says what it does. A comment says what the code cannot: why it is done this way, which canvas behaviour it copies, what goes wrong with the obvious alternative. A comment that repeats the code goes. Code that needs a what comment to be understood needs better names or a split instead.
 - **Describe the code as it is.** No vega versions, no issue or PR numbers, and no history like "now", "no longer", "used to" or "moved from". That goes in the commit and the PR, where it stays with the change.
 - **No values that can change.** Do not write a default, a limit or a budget into a comment. Name the constant that holds it, like `DEFAULT_MITER_LIMIT`, or say whose default it is, like "what vega's canvas renderer sets".
-- **Keep doc comments short.** What the thing is, and what a caller would not guess. Measurements and how you got there go in the PR.
+- **Doc comments on functions, types and constants**, internal ones too, since they show up on hover and in search. Keep them short: what the thing is, and what a caller would not guess. Measurements and how you got there go in the PR.
+- **Inline comments are a line or two.** If it needs a paragraph, it belongs in the doc comment of the function, or in the PR.
 - **One sentence on a tempting alternative is fine.** If a simpler approach looks right and draws the wrong thing, say so in the present tense, so nobody switches back to it. For example: "Not the triangulated mesh, whose bevel on a wedge sticks out of its base."
 
 Two kinds of comment carry numbers and references on purpose:
@@ -130,6 +163,8 @@ Every case is held to the defaults in `test/render/scenes.ts` for fixtures and `
 - The CI rasterizer has tables of its own (the `ci*Overrides`), used only when `CPU_CANVAS` or `CI` is set.
 
 ## The pull request
+
+A small fix can go straight to a PR, no issue needed first. For a bigger change, open an issue first, so the approach is talked through before the work is done. A draft PR is fine for early feedback, mark it ready once CI passes.
 
 PRs are squash merged, so the title becomes the commit on main. `main` only takes changes through a PR, with one approval and the CI jobs and the title check passing.
 

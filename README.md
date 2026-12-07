@@ -81,7 +81,7 @@ All twelve Vega mark types are drawn, with gradient fills and strokes, dashes, c
 
 ## Contributing
 
-Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has the setup, where things are, the rules for code and comments, the checks to run and what a pull request needs. What the render tests measure and what they let through is in [test/render/README.md](test/render/README.md). Agents start at [AGENTS.md](AGENTS.md).
+Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has the setup, where things are, the principles and code style, the checks to run and what a pull request needs. What the render tests measure and what they let through is in [test/render/README.md](test/render/README.md). Agents start at [AGENTS.md](AGENTS.md).
 
 ## Releasing
 

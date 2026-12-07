@@ -4,9 +4,9 @@ The rules for this repository are in [CONTRIBUTING.md](CONTRIBUTING.md). Read it
 
 ## Comments
 
-Reviews here have flagged comments that named a vega version, told the history of a default, repeated a value that lives in a constant or retold the whole investigation in a doc comment. The rules are under [comments](CONTRIBUTING.md#comments).
+Reviews here have flagged comments that named a vega version, told the history of a default, repeated a value that lives in a constant or retold the whole investigation in a doc comment. The rules are under [comments](CONTRIBUTING.md#comments), next to the rest of the [code style](CONTRIBUTING.md#code-style).
 
-Some older comments in the code do not follow them yet. Follow the rules, not those comments.
+Some older code does not follow them yet, comments with history in them in particular. Follow the rules, not the code around you.
 
 Before you finish, read every comment line you added. This lists the added comment lines that name a vega version, a `#` number or a change over time:
 
