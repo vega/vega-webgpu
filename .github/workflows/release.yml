@@ -1,12 +1,12 @@
 name: Release
 
 # The release pull request from npm run release lands on main as
-# "chore: release vX.Y.Z (#N)". The tag job tags that commit, and the tag
-# starts the release job, which:
+# "chore: release vX.Y.Z (#N)". The check job builds that commit, the tag job
+# tags it, and the tag starts the release job, which:
 #  1. builds and attaches the bundles to a GitHub Release
 #  2. publishes to npm through trusted publishing, so no npm token is stored
 #
-# Every other push to main skips both jobs. A tag pushed by hand
+# Every other push to main skips all three. A tag pushed by hand
 # (npm run release:tag) starts the release job the same way.
 on:
   push:
@@ -16,22 +16,16 @@ on:
       - 'v*'
 
 jobs:
-  tag:
+  check:
     if: "github.ref_type == 'branch' && startsWith(github.event.head_commit.message, 'chore: release v')"
     runs-on: ubuntu-latest
-    # The environment holds the deploy key, which the ruleset on v* lets create
-    # a tag. It only serves main and v* tags, so a branch or a pull request never
-    # gets the key, and its reviewers approve every release before it is tagged.
-    environment: release
     permissions:
       contents: read
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      notes: ${{ steps.meta.outputs.notes }}
     steps:
-      # A tag pushed with GITHUB_TOKEN would start no workflow, one pushed with
-      # the deploy key starts the release job.
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
 
       - uses: actions/setup-node@v7
         with:
@@ -74,11 +68,30 @@ jobs:
 
       - run: npm run build
 
-      # Only now, so a release that does not build leaves no tag behind.
+  # Only after check, so a release that does not build is never tagged.
+  tag:
+    needs: check
+    runs-on: ubuntu-latest
+    # The environment holds the deploy key, which the ruleset on v* lets create
+    # a tag. It only serves main and v* tags, so a branch or a pull request never
+    # gets the key, and its reviewers approve every release before it is tagged.
+    environment: release
+    permissions:
+      contents: read
+    # Nothing from npm runs in this job, so no dependency ever sees the key.
+    steps:
+      # A tag pushed with GITHUB_TOKEN would start no workflow, one pushed with
+      # the deploy key starts the release job. Pinned to a commit, since
+      # checkout is handed the key.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+
       - name: Tag the release commit
         env:
-          TAG: v${{ steps.meta.outputs.version }}
-          NOTES: ${{ steps.meta.outputs.notes }}
+          TAG: v${{ needs.check.outputs.version }}
+          NOTES: ${{ needs.check.outputs.notes }}
         run: |
           if git rev-parse -q --verify "refs/tags/$TAG" > /dev/null; then
             # a re-run finds the tag of the run before

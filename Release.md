@@ -13,11 +13,11 @@ npm run release
 npm run release -- 2.1.0-rc1
 ```
 
-Once the pull request is reviewed and merged, `release.yml` does the rest. A reviewer of the `release` environment approves the run, then it tags the merged commit on `main`, and the tag builds the bundles, creates the GitHub release and publishes to npm. Nothing here needs a build. The site gets the version's page and its row in the version table from the release commit, and the merge deploys them. The bundles themselves are not committed anywhere: jsDelivr serves them from npm.
+Once the pull request is reviewed and merged, `release.yml` does the rest. It builds the merged commit on `main`, a reviewer of the `release` environment approves, then it tags that commit, and the tag builds the bundles, creates the GitHub release and publishes to npm. Nothing here needs a build. The site gets the version's page and its row in the version table from the release commit, and the merge deploys them. The bundles themselves are not committed anywhere: jsDelivr serves them from npm.
 
 npm publishing uses [trusted publishing](https://docs.npmjs.com/trusted-publishers): the package's settings on npmjs.com name `vega/vega-webgpu` and `release.yml` as its publisher, so the workflow needs no npm token. If the workflow file is renamed, update that setting too, or the publish fails.
 
-The tag is pushed with a deploy key rather than the workflow's own token, since a tag pushed with `GITHUB_TOKEN` starts no workflow. The private half of that key is the `RELEASE_DEPLOY_KEY` secret of the `release` environment, which only `main` and `v*` tags can use and whose reviewers approve every release. The ruleset on `v*` tags lets deploy keys create one. To replace the key, add a new deploy key with write access, put its private half in that secret and remove the old one.
+The tag is pushed with a deploy key rather than the workflow's own token, since a tag pushed with `GITHUB_TOKEN` starts no workflow. The private half of that key is the `RELEASE_DEPLOY_KEY` secret of the `release` environment, which only `main` and `v*` tags can use and whose reviewers approve every release. The job that uses it installs and builds nothing, so no dependency's code runs next to the key. The ruleset on `v*` tags lets deploy keys create one. To replace the key, add a new deploy key with write access, put its private half in that secret and remove the old one.
 
 ## Options
 
@@ -43,8 +43,8 @@ The tag is pushed with a deploy key rather than the workflow's own token, since 
 Once the pull request is merged, `release.yml`:
 
 1. **Runs for the `chore: release v<version>` commit on `main`**, with or without the pull request number a squash merge adds after the title. Every other push to `main` skips it. It fails when `package.json` there is on another version.
-2. **Waits until a reviewer of the `release` environment approves it.**
-3. **Builds, and only then tags that commit**, with the version's summary as the tag message. So a release that does not build leaves no tag behind. A re-run finds the tag of the run before and goes on.
+2. **Builds it.** A release that does not build is never tagged.
+3. **Waits until a reviewer of the `release` environment approves it, then tags that commit**, with the version's summary as the tag message. That job runs only git, since it holds the deploy key. A re-run finds the tag of the run before and goes on.
 4. **The tag starts a second run**, which builds again, **creates the GitHub release** with the bundles and **publishes to npm**.
 
 The pages run the merge starts keeps its gallery as the release's when it finds the tag, and `release.yml` starts another one as a fallback. That one records `main`, so if something else was merged in between, the release's gallery is only kept while it is one of the last ten runs.
