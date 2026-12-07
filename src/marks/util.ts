@@ -1,7 +1,7 @@
 import { Bounds, boundContext, sceneVisit, pathRectangle, type PathSink } from 'vega-scenegraph';
 import geometryForPath, { DASH_FLATNESS } from '../path/geometryForPath.js';
 import geometryForItem, { type ItemTransform } from '../path/geometryForItem.js';
-import { BufferManager, bufferPool, uploadBuffer } from '../util/bufferManager.js';
+import { BufferManager, bufferPool, HeldBuffers, uploadBuffer } from '../util/bufferManager.js';
 import type { PathGeometry, Point } from '../types/geometry.js';
 import { dashPolyline, prepareDash } from '../util/dash.js';
 import {
@@ -747,11 +747,8 @@ interface MaskResources {
   /** Paints a colour through a finished mask, one pipeline per blend mode. */
   compositeFor: (blend: string) => GPURenderPipeline;
   /** The composite's params buffer and bind group, by colour, box and mask. */
-  groups: LruMap<string, { buffer: GPUBuffer; group: GPUBindGroup; mask: GPUTextureView }>;
+  groups: HeldBuffers<{ buffer: GPUBuffer; group: GPUBindGroup; mask: GPUTextureView }>;
 }
-
-/** Masked outline composites held across frames. */
-const MAX_MASK_GROUPS = 1024;
 
 function getMaskResources(device: GPUDevice, ctx: GPUVegaCanvasContext): MaskResources {
   return getMarkResources(ctx, '__mask', device, undefined, () => {
@@ -764,8 +761,7 @@ function getMaskResources(device: GPUDevice, ctx: GPUVegaCanvasContext): MaskRes
       device,
       strokePipeline: () => coverage('normal'),
       compositeFor,
-      // a draw queued this frame may still read an evicted one, so the pool frees it later
-      groups: new LruMap(MAX_MASK_GROUPS, ({ buffer }) => bufferPool(device).hold(buffer)),
+      groups: new HeldBuffers(bufferPool(device)),
     };
   });
 }

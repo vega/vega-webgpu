@@ -1,9 +1,5 @@
-import { bufferPool, uploadBuffer } from './bufferManager.js';
-import { LruMap } from './lru.js';
+import { bufferPool, HeldBuffers, uploadBuffer } from './bufferManager.js';
 import { createUniformBindGroup } from './webgpu.js';
-
-// A scene has few distinct group offsets, so this collapses to a handful.
-const MAX_UNIFORM_CACHE = 128;
 
 /**
  * The shared uniform block as the shaders read it: resolution, group offset,
@@ -54,12 +50,11 @@ export class DrawState {
   private readonly values = new Float32Array(UNIFORM_FLOATS);
   /** The values as the cache keys them, until a setter changes one. */
   private key: string | null = null;
-  private readonly held: LruMap<string, HeldUniforms>;
+  private readonly held: HeldBuffers<HeldUniforms>;
 
   constructor(readonly device: GPUDevice) {
     this.values[DPI] = 1;
-    // a draw queued this frame may still read an evicted one, so the pool frees it later
-    this.held = new LruMap(MAX_UNIFORM_CACHE, ({ buffer }) => bufferPool(device).hold(buffer));
+    this.held = new HeldBuffers(bufferPool(device));
   }
 
   /** The group 0 bind group for the uniforms as they stand and the clip mask in force. */

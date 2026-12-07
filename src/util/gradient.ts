@@ -1,31 +1,26 @@
 import type { GPUVegaCanvasContext } from '../types/context.js';
 import type { SceneGradient } from '../types/scene.js';
 import { getMarkResources } from '../marks/util.js';
-import { bufferPool, uploadBuffer } from './bufferManager.js';
+import { bufferPool, HeldBuffers, uploadBuffer } from './bufferManager.js';
 import { cssColor } from './color.js';
-import { LruMap } from './lru.js';
 import { groupLayout, linearSampler, viewOf } from './webgpu.js';
 
 /** Texels in a baked gradient stop ramp. */
 const RAMP_SIZE = 256;
-
-/** Gradient bind groups held across frames, which is a few per gradient a chart has. */
-const MAX_GRADIENT_GROUPS = 1024;
 
 export interface GradientResources {
   device: GPUDevice;
   /** Stop ramps keyed by gradient id (or serialized stops). */
   ramps: Map<string, GPUTexture>;
   /** The params buffer and bind group of a gradient over one box, by ramp and params. */
-  groups: LruMap<string, { buffer: GPUBuffer; group: GPUBindGroup }>;
+  groups: HeldBuffers<{ buffer: GPUBuffer; group: GPUBindGroup }>;
 }
 
 export function getGradientResources(device: GPUDevice, ctx: GPUVegaCanvasContext): GradientResources {
   return getMarkResources(ctx, '__gradient', device, undefined, () => ({
     device,
     ramps: new Map(),
-    // a draw queued this frame may still read an evicted one, so the pool frees it later
-    groups: new LruMap(MAX_GRADIENT_GROUPS, ({ buffer }) => bufferPool(device).hold(buffer)),
+    groups: new HeldBuffers(bufferPool(device)),
   }));
 }
 
