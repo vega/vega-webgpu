@@ -1,14 +1,13 @@
 name: Release
 
 # The release pull request from npm run release lands on main as
-# "chore: release vX.Y.Z (#N)". This tags that commit and then:
+# "chore: release vX.Y.Z (#N)". The tag job tags that commit, and the tag
+# starts the release job, which:
 #  1. builds and attaches the bundles to a GitHub Release
 #  2. publishes to npm through trusted publishing, so no npm token is stored
 #
-# Every other push to main stops at the job's if. A tag pushed by hand
-# (npm run release:tag) still releases the same way. The tag this workflow
-# pushes starts no second run, since a push with GITHUB_TOKEN starts no
-# workflows.
+# Every other push to main skips both jobs. A tag pushed by hand
+# (npm run release:tag) starts the release job the same way.
 on:
   push:
     branches:
@@ -17,8 +16,85 @@ on:
       - 'v*'
 
 jobs:
+  tag:
+    if: "github.ref_type == 'branch' && startsWith(github.event.head_commit.message, 'chore: release v')"
+    runs-on: ubuntu-latest
+    # The environment holds the deploy key, which the ruleset on v* lets create
+    # a tag. It only serves main and v* tags, so a branch or a pull request never
+    # gets the key, and its reviewers approve every release before it is tagged.
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      # A tag pushed with GITHUB_TOKEN would start no workflow, one pushed with
+      # the deploy key starts the release job.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Resolve version and notes
+        id: meta
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          SUBJECT="${MESSAGE%%$'\n'*}"
+          # a squash merge puts the pull request number after the title
+          case "$SUBJECT" in
+            "chore: release v$VERSION" | "chore: release v$VERSION (#"*")") ;;
+            *)
+              echo "\"$SUBJECT\" does not release $VERSION, the version in package.json" >&2
+              exit 1
+              ;;
+          esac
+          # an rc reads the notes of the version it is a candidate for
+          NOTES="$(node -e '
+            const v = process.argv[1];
+            const notes = require("./site/releases.json");
+            const raw = notes[v] ?? notes[v.split("-")[0]];
+            const summary = (typeof raw === "string" ? raw : (raw?.summary ?? "")).trim();
+            if (!summary) {
+              console.error(`site/releases.json has no summary for ${v}`);
+              process.exit(1);
+            }
+            console.log(summary);
+          ' "$VERSION")"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "notes=$NOTES" >> "$GITHUB_OUTPUT"
+
+      - run: npm ci
+
+      - run: npm run typecheck
+
+      - run: npm run build
+
+      # Only now, so a release that does not build leaves no tag behind.
+      - name: Tag the release commit
+        env:
+          TAG: v${{ steps.meta.outputs.version }}
+          NOTES: ${{ steps.meta.outputs.notes }}
+        run: |
+          if git rev-parse -q --verify "refs/tags/$TAG" > /dev/null; then
+            # a re-run finds the tag of the run before
+            if [ "$(git rev-list -n 1 "$TAG")" != "$GITHUB_SHA" ]; then
+              echo "$TAG already exists on another commit" >&2
+              exit 1
+            fi
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git tag -a "$TAG" -m "$NOTES" "$GITHUB_SHA"
+          git push origin "$TAG"
+
   release:
-    if: "github.ref_type == 'tag' || startsWith(github.event.head_commit.message, 'chore: release v')"
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -36,48 +112,21 @@ jobs:
           cache: npm
           registry-url: https://registry.npmjs.org
 
-      - name: Resolve version and notes
+      - name: Resolve version and notes from tag
         id: meta
-        env:
-          MESSAGE: ${{ github.event.head_commit.message }}
         run: |
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            VERSION="${GITHUB_REF_NAME#v}"
-            NOTES="$(git tag -l --format='%(contents:subject)' "$GITHUB_REF_NAME")"
-          else
-            VERSION="$(node -p "require('./package.json').version")"
-            SUBJECT="${MESSAGE%%$'\n'*}"
-            # a squash merge puts the pull request number after the title
-            case "$SUBJECT" in
-              "chore: release v$VERSION" | "chore: release v$VERSION (#"*")") ;;
-              *)
-                echo "\"$SUBJECT\" does not release $VERSION, the version in package.json" >&2
-                exit 1
-                ;;
-            esac
-            # an rc reads the notes of the version it is a candidate for
-            NOTES="$(node -e '
-              const v = process.argv[1];
-              const notes = require("./site/releases.json");
-              const raw = notes[v] ?? notes[v.split("-")[0]];
-              const summary = (typeof raw === "string" ? raw : (raw?.summary ?? "")).trim();
-              if (!summary) {
-                console.error(`site/releases.json has no summary for ${v}`);
-                process.exit(1);
-              }
-              console.log(summary);
-            ' "$VERSION")"
-          fi
+          VERSION="${GITHUB_REF_NAME#v}"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          NOTES="$(git tag -l --format='%(contents:subject)' "$GITHUB_REF_NAME")"
           echo "notes=$NOTES" >> "$GITHUB_OUTPUT"
           # pages.yml keeps the run recorded at this tag's commit under the version
           echo "gallery=https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}/gallery/?run=$VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Verify the version matches package.json
+      - name: Verify tag matches package.json
         run: |
           PKG_VERSION="$(node -p "require('./package.json').version")"
           if [ "$PKG_VERSION" != "${{ steps.meta.outputs.version }}" ]; then
-            echo "v${{ steps.meta.outputs.version }} does not match package.json version $PKG_VERSION" >&2
+            echo "Tag v${{ steps.meta.outputs.version }} does not match package.json version $PKG_VERSION" >&2
             exit 1
           fi
 
@@ -87,31 +136,9 @@ jobs:
 
       - run: npm run build
 
-      # Only now, so a release that does not build leaves no tag behind. The tag
-      # ruleset on v* lets GitHub Actions create it.
-      - name: Tag the release commit
-        if: github.ref_type != 'tag'
-        env:
-          TAG: v${{ steps.meta.outputs.version }}
-          NOTES: ${{ steps.meta.outputs.notes }}
-        run: |
-          if git rev-parse -q --verify "refs/tags/$TAG" > /dev/null; then
-            # a re-run finds the tag of the run before
-            if [ "$(git rev-list -n 1 "$TAG")" != "$GITHUB_SHA" ]; then
-              echo "$TAG already exists on another commit" >&2
-              exit 1
-            fi
-          else
-            git config user.name 'github-actions[bot]'
-            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-            git tag -a "$TAG" -m "$NOTES" "$GITHUB_SHA"
-            git push origin "$TAG"
-          fi
-
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ steps.meta.outputs.version }}
           name: v${{ steps.meta.outputs.version }}
           body: |
             ${{ steps.meta.outputs.notes }}

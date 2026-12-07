@@ -25,8 +25,9 @@ const HELP = `
   writes the version's page and table row. It commits that to a release-v<version>
   branch, pushes it and prints the link to open the pull request.
 
-  Once that pull request is merged, release.yml tags the merged commit, builds
-  the bundles, creates the GitHub release and publishes to npm.
+  Once that pull request is merged and the run is approved in the release
+  environment, release.yml tags the merged commit, builds the bundles, creates
+  the GitHub release and publishes to npm.
 
   npm run release:tag tags the merged release commit by hand and pushes the tag,
   which starts the same workflow. Only for when release.yml could not tag it.
