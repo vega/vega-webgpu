@@ -104,6 +104,7 @@ test('buffers are not leaked across renders and renderer swaps', async ({ page }
     ['after a swap', out.settledAfter],
   ] as const) {
     expect(settled.buffers, `ten settled renders ${when} create buffers`).toBeLessThanOrEqual(10);
+    expect(settled.bindGroups, `ten settled renders ${when} create bind groups`).toBeLessThanOrEqual(10);
     expect(settled.buffers - settled.destroyed, `buffers pile up ${when}`).toBeLessThanOrEqual(10);
   }
   expect(out.swap.buffers, 'the swap itself redraws').toBeGreaterThan(0);
@@ -113,9 +114,10 @@ test('buffers are not leaked across renders and renderer swaps', async ({ page }
 /**
  * What a frame creates while the view pans, which is the case a chart spends
  * its time in: the marks move and nothing is added. A frame is one submit.
- * The buffers are the same sizes frame to frame and come out of the pool.
+ * The buffers are the same sizes frame to frame and come out of the pool, and
+ * the uniforms do not change, so their bind groups are the held ones.
  */
-test('a pan reports what each frame creates', async ({ page }) => {
+test('a pan creates next to nothing a frame', async ({ page }) => {
   test.setTimeout(180_000);
   await page.goto(harnessUrl('spec', 'scatter-plot-panzoom'));
   await waitForRender(page, 90_000);
@@ -172,4 +174,5 @@ test('a pan reports what each frame creates', async ({ page }) => {
   console.log('PAN ' + JSON.stringify(out));
   expect(frames, 'the drag redraws').toBeGreaterThan(5);
   expect(out.buffersPerFrame, 'buffers a frame while panning').toBeLessThan(2);
+  expect(out.bindGroupsPerFrame, 'bind groups a frame while panning').toBeLessThan(1);
 });
