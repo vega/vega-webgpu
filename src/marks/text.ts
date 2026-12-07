@@ -20,7 +20,7 @@ import {
 } from '../util/textTexture.js';
 import { blendKey } from '../util/blend.js';
 import { linearSampler, textureBindGroup, viewOf } from '../util/webgpu.js';
-import { blendPipelines, getMarkResources, markItems, type MarkModule, uniformBindGroup } from './util.js';
+import { blendPipelines, drawUniforms, getMarkResources, markItems, type MarkModule } from './util.js';
 import { DrawRun } from '../util/drawRun.js';
 
 const drawName = 'Text';
@@ -327,7 +327,7 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
     return;
   }
   // every text pipeline shares the layouts, so one pair serves every blend
-  const uniforms = uniformBindGroup(ctx, device, drawName, res.bufferManager.sharedUniformBuffer());
+  const uniforms = drawUniforms(ctx, device);
   const textureGroup = (texture: GPUTexture): GPUBindGroup =>
     textureBindGroup(device, 'Text Texture Bind Group', linearSampler(device), viewOf(texture));
 
