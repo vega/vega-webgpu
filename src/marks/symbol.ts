@@ -8,7 +8,8 @@ import { BufferManager, bufferPool } from '../util/bufferManager.js';
 import { LruMap } from '../util/lru.js';
 import { blendKey } from '../util/blend.js';
 import { Color } from '../util/color.js';
-import { hasSdf } from '../shaders/symbolSdf.js';
+import { hasSdf, sdfMiter } from '../shaders/symbolSdf.js';
+import { joinStyleOf } from '../util/join.js';
 import { VertexBufferManager } from '../util/vertexManager.js';
 import {
   outlinePipelines,
@@ -198,10 +199,10 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
     // run, with the stroke taken off it so it is not drawn solid underneath.
     const dash = dashPatternOf(item);
     // A ramp cannot come out of the distance function either, so a gradient
-    // stroke takes the same walk a dash does.
+    // stroke takes the same walk a dash does, and so does a join it cannot draw.
     const strokeRamp = rampOf(item.stroke, item.bounds);
     const fillRamp = rampOf(item.fill, item.bounds);
-    if (dash || strokeRamp) {
+    if (dash || strokeRamp || walksJoin(item)) {
       run.flush();
       // The fill first, which is the order canvas paints them in. Drawn after
       // the dash it covers the inner half of every run.
@@ -228,6 +229,21 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
 
 /** vega's defaults, which a symbol that sets neither is drawn with. */
 const symbolShape = (item: SceneSymbolExt): string => item.shape || 'circle';
+
+/**
+ * Whether a stroked shape's outline is walked rather than drawn by its distance
+ * function, which can only miter. That is a shape whose sharpest corner the
+ * item's limit would cut. Not the triangulated mesh, whose bevel on a wedge
+ * sticks out of its base.
+ */
+function walksJoin(item: SceneSymbolExt): boolean {
+  const shape = symbolShape(item);
+  if (!hasSdf(shape) || !strokeWidthOf(item)) {
+    return false;
+  }
+  const { style, miterLimit } = joinStyleOf(item);
+  return style === 'miter' && sdfMiter(shape) > miterLimit;
+}
 const symbolSize = (item: SceneSymbolExt): number => item.size ?? 64;
 
 /**

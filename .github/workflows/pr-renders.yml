@@ -1,0 +1,92 @@
+name: Renders on a PR
+
+# Once CI is done on a pull request, one comment on it says which cases the
+# pull request drew differently in webgpu than main, from the images CI
+# uploaded and the runs the gallery keeps. The renderer draws the same bytes
+# every time, so a png hash that differs from main's is a case that changed,
+# and nothing has to be built twice.
+#
+# workflow_run runs this file as it is on main, with main's token, also for a
+# pull request from a fork. So the pull request's code is never checked out
+# here. Its images and manifest are only read, in a job whose token cannot
+# write, and the job that comments never opens them.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+# A run for an older push that finishes late does not overwrite a newer one.
+# The post step also checks that the run is for the pull request's head.
+concurrency:
+  group: pr-renders-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    name: Compare with main
+    # a CI run that failed still uploads its images, and those are the ones
+    # worth looking at
+    if: >-
+      github.event.workflow_run.event == 'pull_request' && (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      reply: ${{ steps.compare.outputs.reply }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # No npm cache: this job opens the pull request's images, and the cache
+      # is shared with the workflows on main.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      # pngjs counts the pixels off canvas, and no install script of any
+      # dependency has to run for that
+      - run: npm ci --ignore-scripts
+
+      - id: compare
+        run: node scripts/pr-bot.mjs comment --out reply
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - uses: actions/upload-artifact@v7
+        if: steps.compare.outputs.reply == 'true'
+        with:
+          name: pr-renders-reply
+          path: reply/
+          retention-days: 1
+
+  post:
+    name: Update the comment
+    needs: compare
+    if: needs.compare.outputs.reply == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: pr-renders-reply
+          path: reply
+
+      - run: node scripts/pr-bot.mjs post --from reply
+        env:
+          GH_TOKEN: ${{ github.token }}
