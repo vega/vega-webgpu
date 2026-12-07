@@ -1,0 +1,118 @@
+{
+  "description": "Stroked wedges whose stroke is wide against their size, at the default miter limit of 4, so the tip bevels. Unfilled, filled, half transparent and turned. Triangulated, the bevel reached the inner miter point and stuck out of the base, and the overlapping triangles composited twice.",
+  "width": 520,
+  "height": 200,
+  "origin": [
+    0,
+    0
+  ],
+  "scene": {
+    "marktype": "group",
+    "name": "root",
+    "role": "frame",
+    "interactive": true,
+    "clip": false,
+    "items": [
+      {
+        "items": [
+          {
+            "marktype": "symbol",
+            "role": "mark",
+            "interactive": true,
+            "clip": false,
+            "items": [
+              {
+                "shape": "wedge",
+                "size": 30,
+                "x": 30,
+                "y": 40,
+                "stroke": "#4c78a8",
+                "strokeWidth": 2
+              },
+              {
+                "shape": "wedge",
+                "size": 64,
+                "x": 80,
+                "y": 40,
+                "stroke": "#4c78a8",
+                "strokeWidth": 3
+              },
+              {
+                "shape": "wedge",
+                "size": 100,
+                "x": 140,
+                "y": 40,
+                "stroke": "#4c78a8",
+                "strokeWidth": 4
+              },
+              {
+                "shape": "wedge",
+                "size": 100,
+                "x": 210,
+                "y": 40,
+                "stroke": "#4c78a8",
+                "strokeWidth": 6
+              },
+              {
+                "shape": "wedge",
+                "size": 400,
+                "x": 300,
+                "y": 50,
+                "stroke": "#4c78a8",
+                "strokeWidth": 10
+              },
+              {
+                "shape": "wedge",
+                "size": 900,
+                "x": 420,
+                "y": 60,
+                "stroke": "#4c78a8",
+                "strokeWidth": 14
+              },
+              {
+                "shape": "wedge",
+                "size": 30,
+                "x": 30,
+                "y": 140,
+                "fill": "#9ecae9",
+                "stroke": "#333",
+                "strokeWidth": 2,
+                "strokeOpacity": 0.5
+              },
+              {
+                "shape": "wedge",
+                "size": 100,
+                "x": 140,
+                "y": 140,
+                "fill": "#9ecae9",
+                "stroke": "#333",
+                "strokeWidth": 4,
+                "strokeOpacity": 0.5
+              },
+              {
+                "shape": "wedge",
+                "size": 400,
+                "x": 300,
+                "y": 150,
+                "fill": "#9ecae9",
+                "stroke": "#333",
+                "strokeWidth": 10,
+                "strokeOpacity": 0.5
+              },
+              {
+                "shape": "wedge",
+                "size": 400,
+                "x": 420,
+                "y": 150,
+                "fill": "#9ecae9",
+                "stroke": "#333",
+                "strokeWidth": 10,
+                "angle": 90
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
