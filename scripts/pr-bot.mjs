@@ -47,6 +47,7 @@ import {
   limitMark,
   mainNote,
   nearCases,
+  nothingDiffers,
   parsePicture,
   pictureBudget,
   pictureCommand,
@@ -363,7 +364,16 @@ async function comment() {
   }
   const cmp = compareRuns(main, prRun);
   const px = await pixelsOffEach(cmp, main, prRun);
-  leave({ kind: 'comment', pr: t.pr, body: commentBody({ run: info, main, cmp, prCases: prRun.cases, px }) });
+  const quiet = nothingDiffers(cmp);
+  if (quiet) {
+    log('  Nothing differs from main, so this only updates a comment an earlier push left.');
+  }
+  leave({
+    kind: 'comment',
+    pr: t.pr,
+    quiet,
+    body: commentBody({ run: info, main, cmp, prCases: prRun.cases, px }),
+  });
 }
 
 /** Runs `fn` over `items`, `limit` at a time, since main's pngs come over the network one by one. */
@@ -781,6 +791,10 @@ async function post() {
     const mine = (await all(`/issues/${t.pr}/comments`)).find(
       c => c.user?.login === BOT_LOGIN && c.body?.includes(COMMENT_MARK),
     );
+    if (reply.quiet === true && !mine) {
+      log(`  Nothing differs from main and #${t.pr} has no comment from an earlier push, so nothing is posted.`);
+      return;
+    }
     await send(t.pr, `${COMMENT_MARK}\n${plain(reply.body)}`, mine?.id ?? null);
     return;
   }
