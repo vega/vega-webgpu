@@ -6,7 +6,7 @@ import { BufferManager } from '../util/bufferManager.js';
 import { VertexBufferManager } from '../util/vertexManager.js';
 import { blendKey } from '../util/blend.js';
 import { imageTexture, textureBindGroup, uploadImage, viewOf } from '../util/webgpu.js';
-import { blendPipelines, getMarkResources, markItems, type MarkModule, uniformBindGroup } from './util.js';
+import { blendPipelines, drawUniforms, getMarkResources, markItems, type MarkModule } from './util.js';
 import type WebGPURenderer from '../WebGPURenderer.js';
 
 const drawName = 'Image';
@@ -217,9 +217,8 @@ function draw(
 
   const res = getResources(device, ctx, vb);
 
-  const uniformBuffer = res.bufferManager.createUniformBuffer();
   // every image pipeline shares the layout, so one group serves every blend
-  let uniforms: GPUBindGroup | undefined;
+  const uniforms = drawUniforms(ctx, device);
 
   for (const item of items) {
     const image = getImage(item, this);
@@ -254,7 +253,6 @@ function draw(
     }
 
     const instanceBuffer = res.bufferManager.createInstanceBuffer(Float32Array.from([x, y, w, h, item.opacity ?? 1]));
-    uniforms ??= uniformBindGroup(ctx, device, drawName, uniformBuffer);
     ctx._renderQueue.enqueue({
       pipeline: res.pipelineFor(blendKey(item.blend)),
       drawCounts: [6, 1],

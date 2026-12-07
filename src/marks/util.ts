@@ -23,7 +23,7 @@ import type { DrawCounts, QueueElement } from '../util/renderQueue.js';
 import type { SceneGroupExt, SceneRectExt, SceneItem } from '../types/scene.js';
 import { Color, isGradient, type RGBA } from '../util/color.js';
 import { createGradientBindGroup, getGradientResources } from '../util/gradient.js';
-import { createUniformBindGroup } from '../util/webgpu.js';
+import { DrawState } from '../util/drawState.js';
 import { LruMap } from '../util/lru.js';
 import type { SceneColor, SceneGradient } from '../types/scene.js';
 import type WebGPURenderer from '../WebGPURenderer.js';
@@ -54,18 +54,36 @@ export function getMarkResources<T extends { device: GPUDevice }>(
 ): T {
   const cached = ctx._markCache[markType] as T | undefined;
   const res = cached && cached.device === device ? cached : ((ctx._markCache[markType] = create()) as T);
-  // Resources outlive the frame, so a cached BufferManager still holds the
-  // previous frame's resolution and group offset. Refreshing here means a mark
-  // cannot forget to, which would draw the whole mark at a stale offset.
+  // The draw state outlives the mark that set it last, so it still holds that
+  // mark's resolution and group offset. Setting it here means a mark cannot
+  // forget to, which would draw the whole mark at a stale offset.
   if (vb) {
-    const buffers = (res as { bufferManager?: BufferManager }).bufferManager;
-    buffers?.setResolution(ctx._uniforms.resolution);
-    buffers?.setOffset(vb.x1, vb.y1);
-    buffers?.setDpi(ctx._uniforms.dpi);
-    buffers?.setClipRound(ctx._clipRound);
-    buffers?.setClipMask(ctx._clipMask !== undefined);
+    const state = drawState(ctx, device);
+    state.setResolution(ctx._uniforms.resolution);
+    state.setOffset(vb.x1, vb.y1);
+    state.setDpi(ctx._uniforms.dpi);
+    state.setClipRound(ctx._clipRound);
+    state.setClipMask(ctx._clipMask !== undefined);
   }
   return res;
+}
+
+/** The context's draw state for `device`, made again when the device changes. */
+export function drawState(ctx: GPUVegaCanvasContext, device: GPUDevice): DrawState {
+  if (ctx._drawState?.device !== device) {
+    ctx._drawState = new DrawState(device);
+  }
+  return ctx._drawState;
+}
+
+/**
+ * The group 0 bind group for the mark being drawn: the uniforms as
+ * getMarkResources left them and the clip mask in force. Taken once where a
+ * mark sets up its draws, since a group draws its held borders after its
+ * children have moved the state on.
+ */
+export function drawUniforms(ctx: GPUVegaCanvasContext, device: GPUDevice): GPUBindGroup {
+  return drawState(ctx, device).bindGroup(clipMaskView(ctx, device));
 }
 
 /**
@@ -126,19 +144,6 @@ export function deviceClip(ctx: GPUVegaCanvasContext, x: number, y: number, w: n
  */
 export function clipMaskView(ctx: GPUVegaCanvasContext, device: GPUDevice): GPUTextureView {
   return ctx._clipMask ?? ctx._renderer.clipMaskPlaceholderView(device);
-}
-
-/**
- * A mark's group 0 bind group, with the clip mask in force. Every mark
- * pipeline shares the layout, so it fits whichever one the draw uses.
- */
-export function uniformBindGroup(
-  ctx: GPUVegaCanvasContext,
-  device: GPUDevice,
-  label: string,
-  uniforms: GPUBuffer,
-): GPUBindGroup {
-  return createUniformBindGroup(label, device, uniforms, clipMaskView(ctx, device));
 }
 
 /**
@@ -316,7 +321,8 @@ export interface DrawTarget {
   pipelineFor: (blend: string) => GPURenderPipeline;
   gradientPipelineFor: (blend: string) => GPURenderPipeline;
   bufferManager: BufferManager;
-  uniformBuffer: GPUBuffer;
+  /** The group 0 bind group, as the draw state stood when the target was made. */
+  uniforms: GPUBindGroup;
 }
 
 export function targetOf(
@@ -328,10 +334,10 @@ export function targetOf(
     gradientPipelineFor: (blend: string) => GPURenderPipeline;
   },
   bufferManager: BufferManager,
-  uniformBuffer: GPUBuffer,
 ): DrawTarget {
   const { pipelineFor, gradientPipelineFor } = pipelines;
-  return { ctx, device, name, pipelineFor, gradientPipelineFor, bufferManager, uniformBuffer };
+  const uniforms = drawUniforms(ctx, device);
+  return { ctx, device, name, pipelineFor, gradientPipelineFor, bufferManager, uniforms };
 }
 
 /**
@@ -387,7 +393,7 @@ export function enqueueDraw(
 ): void {
   const { ctx, device } = target;
   const pipeline = ramp ? target.gradientPipelineFor(blend) : target.pipelineFor(blend);
-  const bindGroups = [uniformBindGroup(ctx, device, target.name, target.uniformBuffer)];
+  const bindGroups = [target.uniforms];
   if (ramp) {
     bindGroups.push(createGradientBindGroup(getGradientResources(device, ctx), ramp.gradient, ramp.bounds));
   }
@@ -675,8 +681,9 @@ export function drawClipMask(
   // Every mark that reads this mask cuts its own corners against the rounded
   // box in force, so folding that in here as well squares its coverage along
   // the arc. The clip mask already in force does belong in it, which is what
-  // makes a clip inside a clip the intersection of the two.
-  res.bufferManager.setClipRound(undefined);
+  // makes a clip inside a clip the intersection of the two. The mark drawn
+  // next sets the box again in getMarkResources.
+  drawState(ctx, device).setClipRound(undefined);
   const traced = geometryForPath(ctx, path);
   let fillData = clipFills.get(traced);
   if (!fillData) {
@@ -693,12 +700,11 @@ export function drawClipMask(
   if (!target) {
     return undefined;
   }
-  const uniformBuffer = res.bufferManager.createUniformBuffer();
   ctx._renderQueue.enqueue({
     pipeline: res.pipeline(),
     drawCounts: [fillData.length / GEOMETRY_STRIDE],
     vertexBuffers: [res.bufferManager.createGeometryBuffer(fillData)],
-    bindGroups: [uniformBindGroup(ctx, device, 'ClipMask', uniformBuffer)],
+    bindGroups: [drawUniforms(ctx, device)],
     pass: 'mask',
     maskView: target.attachment,
     maskResolve: target.resolve,
@@ -853,7 +859,7 @@ export function enqueueMaskedOutline(
 ): void {
   const { ctx, device } = target;
   const res = getMaskResources(device, ctx);
-  const uniforms = uniformBindGroup(ctx, device, `${target.name}Mask`, target.uniformBuffer);
+  const uniforms = target.uniforms;
   ctx._renderQueue.enqueue({
     pipeline: res.strokePipeline(),
     drawCounts: [6, data.length / SEGMENT_STRIDE],
