@@ -67,8 +67,8 @@ test('buffers are not leaked across renders and renderer swaps', async ({ page }
       };
     };
 
-    // The first ten fill the pool, which hands a buffer back two frames on, and
-    // the next ten are what a chart redrawing on hover costs from then on.
+    // The first ten fill the pool, and the next ten are what a chart redrawing on
+    // hover costs from then on.
     const firstBefore = await render10();
     const settledBefore = await render10();
     const beforeSwap = snap();

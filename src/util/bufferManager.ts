@@ -10,15 +10,17 @@
  * rather than creating one. Keyed on the usage as a whole, because a uniform
  * buffer handed to a vertex slot invalidates the frame.
  *
- * Writing into one again is safe: writeBuffer runs on the queue after the
- * submit that last read it. Destroying one is safe after submit as well, since
- * an implementation keeps a buffer alive until the commands using it have run.
+ * Writing into one again is safe: a frame takes its buffers between its await
+ * for the device and its submit, with nothing awaited in between, and gives
+ * them back when it ends. The next frame's writeBuffer then runs on the queue
+ * after the submit that read them. Destroying one is safe after submit as well,
+ * since an implementation keeps a buffer alive until the commands using it have
+ * run.
  */
 class FrameBuffers {
   private current: { destroy(): void }[] = [];
   private previous: { destroy(): void }[] = [];
   private taken: GPUBuffer[] = [];
-  private takenBefore: GPUBuffer[] = [];
   private free = new Map<string, GPUBuffer[]>();
 
   hold<T extends { destroy(): void }>(resource: T): T {
@@ -34,11 +36,11 @@ class FrameBuffers {
   }
 
   /**
-   * Frees the frame before last, and pools its buffers. A capture and an image
-   * that finishes loading both submit again around a frame, so a buffer only
-   * goes once a later frame has been through as well. A pooled buffer the frame
-   * just submitted did not take is destroyed, so the pool holds about one
-   * frame's worth and a chart that stops drawing something lets it go.
+   * Pools the buffers the frame took and destroys the pooled ones it did not
+   * take, so the pool holds one frame's worth and a chart that stops drawing
+   * something lets it go. What was handed to `hold` goes a frame later: a
+   * capture and an image that finishes loading both submit again around a
+   * frame, so one is only let go once a later frame has been through as well.
    */
   release(): void {
     for (const resource of this.previous) {
@@ -52,7 +54,7 @@ class FrameBuffers {
       }
     }
     this.free.clear();
-    for (const buffer of this.takenBefore) {
+    for (const buffer of this.taken) {
       const key = poolKey(buffer.size, buffer.usage);
       const stack = this.free.get(key);
       if (stack) {
@@ -61,7 +63,6 @@ class FrameBuffers {
         this.free.set(key, [buffer]);
       }
     }
-    this.takenBefore = this.taken;
     this.taken = [];
   }
 }
