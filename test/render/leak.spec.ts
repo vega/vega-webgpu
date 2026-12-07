@@ -176,3 +176,56 @@ test('a pan creates next to nothing a frame', async ({ page }) => {
   expect(out.buffersPerFrame, 'buffers a frame while panning').toBeLessThan(2);
   expect(out.bindGroupsPerFrame, 'bind groups a frame while panning').toBeLessThan(1);
 });
+
+/**
+ * What a resize leaves behind. The resolution is part of every set of uniforms,
+ * so a new size makes all of them new, and the ones held for the old size have
+ * to go rather than stay until a cap is reached.
+ */
+test('a resize lets go of what the old size held', async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.goto(harnessUrl('spec', 'jobs'));
+  await waitForRender(page, 90_000);
+  const out = await page.evaluate(async () => {
+    const counts = { buffers: 0, destroyed: 0 };
+    const origBuf = GPUDevice.prototype.createBuffer;
+    GPUDevice.prototype.createBuffer = function (d: GPUBufferDescriptor) {
+      counts.buffers++;
+      return origBuf.call(this, d);
+    };
+    const origDestroy = GPUBuffer.prototype.destroy;
+    GPUBuffer.prototype.destroy = function () {
+      counts.destroyed++;
+      return origDestroy.call(this);
+    };
+    const view = (
+      window as unknown as {
+        view: {
+          width(w?: number): number;
+          runAsync(): Promise<unknown>;
+          scenegraph(): { root: unknown };
+          _renderer: { render(s: unknown): unknown; _renderPromise: Promise<void> };
+        };
+      }
+    ).view;
+    const live = () => counts.buffers - counts.destroyed;
+    const resize = async (w: number) => {
+      view.width(w);
+      await view.runAsync();
+      for (let i = 0; i < 3; i++) {
+        view._renderer.render(view.scenegraph().root);
+        await view._renderer._renderPromise;
+      }
+    };
+    const width = view.width();
+    await resize(width);
+    const before = live();
+    for (let i = 1; i <= 10; i++) {
+      await resize(width + i * 10);
+    }
+    await resize(width);
+    return { before, after: live() };
+  });
+  console.log('RESIZE ' + JSON.stringify(out));
+  expect(out.after - out.before, 'buffers still alive after ten sizes and back').toBeLessThanOrEqual(10);
+});

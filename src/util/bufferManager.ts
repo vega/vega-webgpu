@@ -18,14 +18,22 @@
  * run.
  */
 class FrameBuffers {
+  /** How many frames have ended, which is what a held entry is stamped with when a frame draws with it. */
+  frame = 0;
   private current: { destroy(): void }[] = [];
   private previous: { destroy(): void }[] = [];
   private taken: GPUBuffer[] = [];
   private free = new Map<string, GPUBuffer[]>();
+  private held = new Set<HeldBuffers<{ buffer: GPUBuffer }>>();
 
   hold<T extends { destroy(): void }>(resource: T): T {
     this.current.push(resource);
     return resource;
+  }
+
+  /** Sweeps the cache at the end of every frame until it is empty. */
+  track(cache: HeldBuffers<{ buffer: GPUBuffer }>): void {
+    this.held.add(cache);
   }
 
   /** A buffer of this size and usage for the frame, from the pool where one is free. */
@@ -43,6 +51,12 @@ class FrameBuffers {
    * frame, so one is only let go once a later frame has been through as well.
    */
   release(): void {
+    for (const cache of this.held) {
+      if (cache.sweep(this.frame)) {
+        this.held.delete(cache);
+      }
+    }
+    this.frame++;
     for (const resource of this.previous) {
       resource.destroy();
     }
@@ -64,6 +78,52 @@ class FrameBuffers {
       }
     }
     this.taken = [];
+  }
+}
+
+/**
+ * Bind groups and the buffers behind them, held across frames by the values
+ * they carry, for as long as frames keep drawing with them.
+ *
+ * An entry that neither the frame just ended nor the one before drew with goes,
+ * its buffer through `hold`. A fixed cap either kept the entries of values no
+ * frame draws any more, which is every one after a resize or under a moving
+ * gradient, or made a chart with more distinct values than the cap create and
+ * drop them in turn every frame. One frame that draws nothing, or gives up part
+ * way, does not empty it.
+ */
+export class HeldBuffers<V extends { buffer: GPUBuffer }> {
+  private readonly entries = new Map<string, { value: V; frame: number }>();
+
+  constructor(private readonly pool: FrameBuffers) {}
+
+  get(key: string): V | undefined {
+    const entry = this.entries.get(key);
+    if (!entry) {
+      return undefined;
+    }
+    entry.frame = this.pool.frame;
+    return entry.value;
+  }
+
+  set(key: string, value: V): void {
+    const old = this.entries.get(key);
+    if (old && old.value.buffer !== value.buffer) {
+      this.pool.hold(old.value.buffer);
+    }
+    this.entries.set(key, { value, frame: this.pool.frame });
+    this.pool.track(this);
+  }
+
+  /** Lets go of what the last two frames did not draw with, and says whether that emptied it. */
+  sweep(frame: number): boolean {
+    for (const [key, entry] of this.entries) {
+      if (entry.frame < frame - 1) {
+        this.entries.delete(key);
+        this.pool.hold(entry.value.buffer);
+      }
+    }
+    return this.entries.size === 0;
   }
 }
 
