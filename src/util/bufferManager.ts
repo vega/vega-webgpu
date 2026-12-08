@@ -133,6 +133,15 @@ function poolKey(size: number, usage: GPUBufferUsageFlags): string {
 
 const pools = new WeakMap<GPUDevice, FrameBuffers>();
 
+/**
+ * Lets go of a device's pool and the held caches it sweeps. The canvas context
+ * keeps the device it was configured with, so a pool left keyed by it would
+ * keep all of them as long as the canvas lives. Their buffers go with the device.
+ */
+export function forgetPool(device: GPUDevice): void {
+  pools.delete(device);
+}
+
 /** The frame's buffers for a device, which die with it. */
 export function bufferPool(device: GPUDevice): FrameBuffers {
   let pool = pools.get(device);

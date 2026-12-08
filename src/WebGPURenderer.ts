@@ -7,7 +7,7 @@ import { Color } from './util/color.js';
 import { GpuTimer } from './util/gpuTimer.js';
 import { RenderQueue, type FrameTargets } from './util/renderQueue.js';
 import resize, { pixelRatio } from './util/resize.js';
-import { bufferPool } from './util/bufferManager.js';
+import { bufferPool, forgetPool } from './util/bufferManager.js';
 import { LruMap } from './util/lru.js';
 import {
   adapterOptions,
@@ -448,7 +448,10 @@ export default class WebGPURenderer extends Renderer {
     const device = this._device;
     this._gpuTimer?.destroy();
     this._dropDevice();
-    device?.destroy();
+    if (device) {
+      forgetPool(device);
+      device.destroy();
+    }
   }
 
   /**
