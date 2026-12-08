@@ -47,12 +47,21 @@ interface LineResources {
 /** A curve's instances and the stubs its round caps are drawn on, with what they were built from. */
 interface HeldCurve {
   kind: CurveKind;
-  style: string;
+  style: CurveStyle;
   /** x, y and defined of every point. */
   points: Float64Array;
   rows: Float32Array;
+  /** Empty unless the cap is round, the only one drawn from them. */
   stubs: Point[][];
 }
+
+/** What the instances and the caps read off the first point. */
+type CurveStyle = Pick<
+  SceneLinePoint,
+  'interpolate' | 'orient' | 'tension' | 'stroke' | 'opacity' | 'strokeOpacity' | 'strokeWidth' | 'strokeCap'
+>;
+
+const NO_STUBS: Point[][] = [];
 
 /**
  * The two cubics the GPU evaluates, each with the shader that reads its control
@@ -462,21 +471,21 @@ function drawCurve(
  */
 function curveInstances(res: LineResources, points: SceneLinePoint[], kind: CurveKind): HeldCurve {
   const first = points[0];
-  const style = `${first.interpolate}|${first.orient}|${first.tension}|${first.stroke}|${first.opacity}|${first.strokeOpacity}|${first.strokeWidth}`;
   const held = res.curves.get(points);
-  if (held && held.kind === kind && held.style === style && samePoints(held.points, points)) {
+  if (held && held.kind === kind && sameStyle(held.style, first) && samePoints(held.points, points)) {
     return held;
   }
   const stubs = new CapStubs();
   const rows = CURVES[kind].instances(points, stubs);
+  const caps = first.strokeCap === 'round' ? stubs.done() : NO_STUBS;
   // A slider that turns or bends every curve keeps the sizes, so the held views
   // are written over. writeBuffer copied the last frame's rows already.
   if (held && held.rows.length === rows.length && held.points.length === points.length * 3) {
     held.rows.set(rows);
     writePoints(held.points, points);
     held.kind = kind;
-    held.style = style;
-    held.stubs = stubs.done();
+    keepStyle(held.style, first);
+    held.stubs = caps;
     return held;
   }
   // a lone batch chunk that is already a Float32Array goes up without a copy
@@ -484,13 +493,38 @@ function curveInstances(res: LineResources, points: SceneLinePoint[], kind: Curv
   packed.set(rows);
   const built = {
     kind,
-    style,
+    style: keepStyle({}, first),
     points: writePoints(res.pointBlocks.take(points.length * 3), points),
     rows: packed,
-    stubs: stubs.done(),
+    stubs: caps,
   };
   res.curves.set(points, built);
   return built;
+}
+
+function sameStyle(style: CurveStyle, p: SceneLinePoint): boolean {
+  return (
+    style.interpolate === p.interpolate &&
+    style.orient === p.orient &&
+    style.tension === p.tension &&
+    style.stroke === p.stroke &&
+    style.opacity === p.opacity &&
+    style.strokeOpacity === p.strokeOpacity &&
+    style.strokeWidth === p.strokeWidth &&
+    style.strokeCap === p.strokeCap
+  );
+}
+
+function keepStyle(style: CurveStyle, p: SceneLinePoint): CurveStyle {
+  style.interpolate = p.interpolate;
+  style.orient = p.orient;
+  style.tension = p.tension;
+  style.stroke = p.stroke;
+  style.opacity = p.opacity;
+  style.strokeOpacity = p.strokeOpacity;
+  style.strokeWidth = p.strokeWidth;
+  style.strokeCap = p.strokeCap;
+  return style;
 }
 
 function writePoints(out: Float64Array, points: SceneLinePoint[]): Float64Array {
