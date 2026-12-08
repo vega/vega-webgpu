@@ -229,3 +229,74 @@ test('a resize lets go of what the old size held', async ({ page }) => {
   console.log('RESIZE ' + JSON.stringify(out));
   expect(out.after - out.before, 'buffers still alive after ten sizes and back').toBeLessThanOrEqual(10);
 });
+
+/**
+ * Gradients, the masks a stroked trail is drawn through and the uniforms of a
+ * mark under a clip path are held by what they carry, apart from the plain
+ * uniforms the cases above count. A settled frame reuses them, and a resize,
+ * which changes all of them, lets the old ones go.
+ */
+for (const scene of ['gradient-alpha', 'trail-stroked', 'clip-path-round']) {
+  test(`${scene} holds its bind groups and lets go of them on a resize`, async ({ page }) => {
+    test.setTimeout(180_000);
+    await page.goto(harnessUrl('scene', scene));
+    await waitForRender(page, 90_000);
+    const out = await page.evaluate(async () => {
+      const counts = { buffers: 0, destroyed: 0, bindGroups: 0 };
+      const origBuf = GPUDevice.prototype.createBuffer;
+      GPUDevice.prototype.createBuffer = function (d: GPUBufferDescriptor) {
+        counts.buffers++;
+        return origBuf.call(this, d);
+      };
+      const origDestroy = GPUBuffer.prototype.destroy;
+      GPUBuffer.prototype.destroy = function () {
+        counts.destroyed++;
+        return origDestroy.call(this);
+      };
+      const origGroup = GPUDevice.prototype.createBindGroup;
+      GPUDevice.prototype.createBindGroup = function (d: GPUBindGroupDescriptor) {
+        counts.bindGroups++;
+        return origGroup.call(this, d);
+      };
+      const r = (
+        window as unknown as {
+          renderer: {
+            renderAsync(s: unknown): Promise<unknown>;
+            resize(w: number, h: number, origin: readonly number[]): unknown;
+            _lastRender: { scene: unknown };
+            _width: number;
+            _height: number;
+            _origin: readonly number[];
+          };
+        }
+      ).renderer;
+      const scene = r._lastRender.scene;
+      const render = async (times: number) => {
+        for (let i = 0; i < times; i++) {
+          await r.renderAsync(scene);
+        }
+      };
+      const { _width: width, _height: height, _origin: origin } = r;
+      const resize = async (w: number) => {
+        r.resize(w, height, origin);
+        await render(3);
+      };
+      const live = () => counts.buffers - counts.destroyed;
+
+      await render(10);
+      const from = { ...counts };
+      await render(10);
+      const settled = { buffers: counts.buffers - from.buffers, bindGroups: counts.bindGroups - from.bindGroups };
+      const before = live();
+      for (let i = 1; i <= 10; i++) {
+        await resize(width + i * 10);
+      }
+      await resize(width);
+      return { settled, resized: live() - before };
+    });
+    console.log(`${scene.toUpperCase()} ${JSON.stringify(out)}`);
+    expect(out.settled.buffers, 'ten settled renders create buffers').toBeLessThanOrEqual(10);
+    expect(out.settled.bindGroups, 'ten settled renders create bind groups').toBeLessThanOrEqual(10);
+    expect(out.resized, 'buffers still alive after ten sizes and back').toBeLessThanOrEqual(10);
+  });
+}
