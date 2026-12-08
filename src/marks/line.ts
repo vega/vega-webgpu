@@ -469,16 +469,31 @@ function curveInstances(res: LineResources, points: SceneLinePoint[], kind: Curv
   }
   const stubs = new CapStubs();
   const rows = CURVES[kind].instances(points, stubs);
+  // A slider that turns or bends every curve keeps the sizes, so the held views
+  // are written over. writeBuffer copied the last frame's rows already.
+  if (held && held.rows.length === rows.length && held.points.length === points.length * 3) {
+    held.rows.set(rows);
+    writePoints(held.points, points);
+    held.kind = kind;
+    held.style = style;
+    held.stubs = stubs.done();
+    return held;
+  }
   // a lone batch chunk that is already a Float32Array goes up without a copy
   const packed = res.rowBlocks.take(rows.length);
   packed.set(rows);
-  const built = { kind, style, points: pointsOf(res, points), rows: packed, stubs: stubs.done() };
+  const built = {
+    kind,
+    style,
+    points: writePoints(res.pointBlocks.take(points.length * 3), points),
+    rows: packed,
+    stubs: stubs.done(),
+  };
   res.curves.set(points, built);
   return built;
 }
 
-function pointsOf(res: LineResources, points: SceneLinePoint[]): Float64Array {
-  const out = res.pointBlocks.take(points.length * 3);
+function writePoints(out: Float64Array, points: SceneLinePoint[]): Float64Array {
   for (let i = 0; i < points.length; i++) {
     const p = points[i];
     out[i * 3] = p.x || 0;
