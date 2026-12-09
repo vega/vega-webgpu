@@ -11,7 +11,13 @@ const MIN_SIDE = 16;
  * Where on a canvas a label is drawn changes its pixels (see drawLabel). Drawn
  * straight into its atlas cell, a label looked different after a drag than in a
  * fresh view, only because the atlas had grown and put it somewhere else. Drawn
- * at one spot, its pixels depend on the label alone.
+ * at the top-left, where its glyphs land still depends on its own anchor, but
+ * no longer on its atlas cell, so every view draws the same label the same way.
+ *
+ * Nothing here is freed while the text resources live, so a one-off huge label
+ * keeps a canvas of up to four times its area. The old single scratch never
+ * shrank either. Dropping unused sizes needs a frame boundary, which a mark's
+ * draw does not see.
  *
  * One canvas per power-of-two size. Copying out of a canvas snapshots all of it,
  * and a single scratch grown to the largest label made every copy cost several
