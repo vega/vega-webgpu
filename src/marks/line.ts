@@ -502,16 +502,17 @@ function curveInstances(res: LineResources, points: SceneLinePoint[], kind: Curv
   return built;
 }
 
+/** Object.is, since a NaN from a scale given missing data would miss on every frame. */
 function sameStyle(style: CurveStyle, p: SceneLinePoint): boolean {
   return (
-    style.interpolate === p.interpolate &&
-    style.orient === p.orient &&
-    style.tension === p.tension &&
-    style.stroke === p.stroke &&
-    style.opacity === p.opacity &&
-    style.strokeOpacity === p.strokeOpacity &&
-    style.strokeWidth === p.strokeWidth &&
-    style.strokeCap === p.strokeCap
+    Object.is(style.interpolate, p.interpolate) &&
+    Object.is(style.orient, p.orient) &&
+    Object.is(style.tension, p.tension) &&
+    Object.is(style.stroke, p.stroke) &&
+    Object.is(style.opacity, p.opacity) &&
+    Object.is(style.strokeOpacity, p.strokeOpacity) &&
+    Object.is(style.strokeWidth, p.strokeWidth) &&
+    Object.is(style.strokeCap, p.strokeCap)
   );
 }
 
