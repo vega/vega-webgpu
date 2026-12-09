@@ -90,6 +90,8 @@ export default class WebGPURenderer extends Renderer {
 
   /** Reason the GPU device was lost, if it ever was. Set for every reason. */
   deviceLostReason: string | null = null;
+  /** Devices a capture retry destroyed, so their loss is not reported as one. */
+  private _retired = new WeakSet<GPUDevice>();
   /** Set to an object to accumulate per-mark draw time. Diagnostic only. */
   markTimings: Record<string, number> | null = null;
   /** Number of GPU devices this renderer has created. */
@@ -368,6 +370,10 @@ export default class WebGPURenderer extends Renderer {
    */
   private _handleDeviceLoss(device: GPUDevice): void {
     device.lost.then(info => {
+      // a capture retry destroyed it, which is no loss of the browser's
+      if (info.reason === 'destroyed' && this._retired.has(device)) {
+        return;
+      }
       this.deviceLostReason = `${info.reason}: ${info.message}`;
       if (this._device !== device) {
         return; // already replaced
@@ -503,7 +509,7 @@ export default class WebGPURenderer extends Renderer {
     const finalized = this._finalized;
     const { device, ctx } = await this._reinit();
     if (device !== this._device || this._finalized !== finalized) {
-      this._dropFrame(this._finalized !== finalized);
+      this._leaveFrame(this._finalized !== finalized);
       return;
     }
 
@@ -620,20 +626,31 @@ export default class WebGPURenderer extends Renderer {
   }
 
   /**
-   * Gives up a frame whose device went while it waited for one, through
-   * finalize(), a new canvas or a loss. Drawing on would fill the caches that
-   * let go of that device again, on a device that is gone. A first device can
-   * arrive after finalize() already ran, so that one goes here.
+   * Leaves a frame whose device went while it waited for one, through
+   * finalize(), a new canvas, a loss or a capture retry. Drawing on would fill
+   * the caches that let go of that device again, on a device that is gone.
+   *
+   * After finalize() nothing draws again, and a first device that only arrived
+   * after it goes here. Otherwise whatever dropped the device decides about the
+   * next frame, and a waiting capture, which can be a capture retry's, is left
+   * to it. If no frame is coming, one is drawn for the capture.
    */
-  private _dropFrame(finalized: boolean): void {
+  private _leaveFrame(finalized: boolean): void {
+    this._offFrame = false;
     if (finalized) {
       this._releaseGpu();
+      // queued before finalize(), but drawing it now would take a new device
+      this._pendingRender = null;
+      const capture = this._capture;
+      this._capture = null;
+      capture?.reject(new Error('[vega-webgpu] The renderer was finalized before the frame was drawn.'));
+      this._finishFrame();
+      return;
     }
-    this._offFrame = false;
-    const capture = this._capture;
-    this._capture = null;
-    capture?.reject(new Error('[vega-webgpu] The device went away before the frame was drawn.'));
     this._finishFrame();
+    if (this._capture && !this._isRendering) {
+      this.frame(true);
+    }
   }
 
   private _endFrame(t1: number, t2: number): void {
@@ -664,8 +681,13 @@ export default class WebGPURenderer extends Renderer {
       }
       // A device that goes away mid-capture takes its readback buffer with it,
       // and mapAsync then rejects with the instance already gone. Rebuild and
-      // take the frame again, letting a second failure through.
-      this._dropDevice();
+      // take the frame again, letting a second failure through. A device that
+      // was still fine goes too, or it would keep what the pool and the caches
+      // held for as long as it is not collected.
+      if (this._device) {
+        this._retired.add(this._device);
+      }
+      this._releaseGpu();
       return await this._captureOnce(timeoutMs);
     }
   }
