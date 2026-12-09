@@ -234,10 +234,17 @@ test('a resize lets go of what the old size held', async ({ page }) => {
  * Gradients, the masks a stroked trail is drawn through and the uniforms of a
  * mark under a clip path are held by what they carry, apart from the plain
  * uniforms the cases above count. A settled frame reuses them, and a resize,
- * which changes all of them, lets the old ones go.
+ * which changes all of them, lets the old ones go. A gradient's params and a
+ * trail's mask follow their item's box, which a resize leaves alone, so the
+ * first item also moves a pixel a frame for a while.
  */
-for (const scene of ['gradient-alpha', 'trail-stroked', 'clip-path-round']) {
-  test(`${scene} holds its bind groups and lets go of them on a resize`, async ({ page }) => {
+// whether moving the first item makes anything new, which the item under the clip does not
+for (const [scene, moveMakes] of [
+  ['gradient-alpha', true],
+  ['trail-stroked', true],
+  ['clip-path-round', false],
+] as const) {
+  test(`${scene} holds its bind groups and lets go of them on a resize or a move`, async ({ page }) => {
     test.setTimeout(180_000);
     await page.goto(harnessUrl('scene', scene));
     await waitForRender(page, 90_000);
@@ -282,6 +289,29 @@ for (const scene of ['gradient-alpha', 'trail-stroked', 'clip-path-round']) {
         await render(3);
       };
       const live = () => counts.buffers - counts.destroyed;
+      interface Node {
+        marktype?: string;
+        items?: Node[];
+        x?: number;
+        bounds?: { translate(dx: number, dy: number): unknown };
+      }
+      // the first item of the first mark that is not a group
+      const first = (node: Node): Node | undefined => {
+        if (node.marktype && node.marktype !== 'group') {
+          return node.items?.[0];
+        }
+        for (const child of node.items ?? []) {
+          const found = first(child);
+          if (found) {
+            return found;
+          }
+        }
+        return undefined;
+      };
+      const item = first(scene as Node);
+      if (!item) {
+        throw new Error('the scene has no item to move');
+      }
 
       await render(10);
       const from = { ...counts };
@@ -292,11 +322,25 @@ for (const scene of ['gradient-alpha', 'trail-stroked', 'clip-path-round']) {
         await resize(width + i * 10);
       }
       await resize(width);
-      return { settled, resized: live() - before };
+      const resized = live() - before;
+
+      const still = live();
+      const made = counts.buffers;
+      for (let i = 0; i < 30; i++) {
+        item.x = (item.x ?? 0) + 1;
+        item.bounds?.translate(1, 0);
+        await render(1);
+      }
+      await render(3);
+      return { settled, resized, moved: live() - still, made: counts.buffers - made };
     });
     console.log(`${scene.toUpperCase()} ${JSON.stringify(out)}`);
     expect(out.settled.buffers, 'ten settled renders create buffers').toBeLessThanOrEqual(10);
     expect(out.settled.bindGroups, 'ten settled renders create bind groups').toBeLessThanOrEqual(10);
     expect(out.resized, 'buffers still alive after ten sizes and back').toBeLessThanOrEqual(10);
+    expect(out.moved, 'buffers still alive after thirty frames of a moving item').toBeLessThanOrEqual(10);
+    if (moveMakes) {
+      expect(out.made, 'the move makes new buffers, so the check above means something').toBeGreaterThan(10);
+    }
   });
 }
