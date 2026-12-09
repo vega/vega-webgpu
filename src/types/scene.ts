@@ -51,6 +51,8 @@ export interface SceneItem {
   y?: number;
   opacity?: number;
   zindex?: number;
+  /** When `dirty()` last reported it, see FrameChanges. */
+  _changed?: number;
 }
 
 export type SceneRectExt = SceneItem &

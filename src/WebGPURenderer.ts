@@ -3,6 +3,7 @@ import { canvasTextDrift } from './util/canvasDrift.js';
 import marks from './marks/index.js';
 import { MASK_FORMAT, drawClipMask, blendCompositeElement, pushGroupClip, pushPathClip } from './marks/util.js';
 import type { ClipMaskTarget, GPUVegaCanvasContext, GPUVegaOptions, GPUVegaScene } from './types/context.js';
+import type { SceneItem } from './types/scene.js';
 import { Color } from './util/color.js';
 import { GpuTimer } from './util/gpuTimer.js';
 import { RenderQueue, type FrameTargets } from './util/renderQueue.js';
@@ -42,6 +43,13 @@ const SETTLE_DELAY_MS = 150;
  * held it before.
  */
 const holders = new WeakMap<HTMLElement, WebGPURenderer>();
+
+/**
+ * What `dirty()` stamps an item with, and what a frame reads the stamps
+ * against. One clock for every renderer on the page, and it only goes up, so
+ * a stamp from another renderer can make an item look newer, never older.
+ */
+let changeClock = 0;
 
 interface PendingRender {
   scene: GPUVegaScene;
@@ -120,6 +128,10 @@ export default class WebGPURenderer extends Renderer {
   private _maxTextureDim = MIN_TEXTURE_DIM;
   private _lockedRatio: number | null = null;
   private _warnedRatioCap = false;
+  /** Whether `dirty()` was called since the last frame drew. */
+  private _dirtied = false;
+  /** The clock the last frame drew at, or -1 when the next one cannot trust it. */
+  private _lastDraw = -1;
 
   constructor(loader?: unknown) {
     super(loader);
@@ -176,6 +188,7 @@ export default class WebGPURenderer extends Renderer {
     ctx._shaderCache = {};
     ctx._pipelineCache = {};
     ctx._markCache = {};
+    ctx._changes = { since: -1, now: changeClock };
     ctx._pathCache = new LruMap(10_000);
     ctx._geometryCache = new LruMap(10_000);
     this._ctx = ctx;
@@ -306,8 +319,23 @@ export default class WebGPURenderer extends Renderer {
     return this._device;
   }
 
-  // No `dirty()` override: every frame redraws the whole scene, so tracking
-  // per-item dirty bounds was pure overhead. Reinstate with partial redraw.
+  /**
+   * vega calls this for every item a pulse changed, added or removed, before
+   * it renders: the Bound and Render operators of each mark, and the layouts
+   * for a group they move. The SVG renderer updates only these items.
+   *
+   * Every frame still redraws the whole scene, but a mark that holds its
+   * instances between frames rewrites only the items stamped since it last
+   * drew (see `_changes`). Called up to twice per changed item, so it does
+   * nothing but stamp.
+   */
+  override dirty(item: SceneItem): void {
+    item._changed = changeClock;
+    if (item.mark) {
+      item.mark._changed = changeClock;
+    }
+    this._dirtied = true;
+  }
 
   private async _reinit(): Promise<{ device: GPUDevice; ctx: GPUVegaCanvasContext }> {
     let device = this._device;
@@ -425,6 +453,8 @@ export default class WebGPURenderer extends Renderer {
 
     this._renderPromise = this._frame(scene, markTypes, settle).catch(err => {
       console.error('[vega-webgpu] Render failed:', err);
+      // a mark may have stopped half way, so nothing held is trusted next frame
+      this._lastDraw = -1;
       // One failure must not wedge the lock or strand awaiting callers.
       const capture = this._capture;
       this._capture = null;
@@ -541,6 +571,14 @@ export default class WebGPURenderer extends Renderer {
     // the renderer, and a view can change it later.
     ctx._opaqueBackdrop = (this.clearColor() as GPUColorDict).a >= 1;
     ctx._textDrift = this.wgOptions.canvasTextDrift ? canvasTextDrift(scene, o, ctx._uniforms.dpi || 1) : null;
+
+    // Right before the draw, with nothing awaited in between, so a frame that
+    // gives up earlier leaves its stamps to the next one. A frame nothing was
+    // reported for is a resize, a redraw, or a caller that renders a scene it
+    // changed without reporting it, the way canvas draws all of one too.
+    ctx._changes = { since: this._dirtied ? this._lastDraw : -1, now: changeClock };
+    this._lastDraw = changeClock++;
+    this._dirtied = false;
 
     const t1 = performance.now();
     this._settling = settle === true;
