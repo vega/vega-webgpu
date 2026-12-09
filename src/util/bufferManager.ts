@@ -1,53 +1,159 @@
-import { LruMap } from './lru.js';
-
-// A scene has few distinct group offsets, so this collapses to a handful.
-const MAX_UNIFORM_CACHE = 128;
-
 /**
- * The shared uniform block as the shaders read it: resolution, group offset,
- * the rounded clip's box and radii, the clip mask flag and the device pixel
- * ratio, padded to a whole number of vec4s.
- */
-const UNIFORM_FLOATS = 20;
-const OFFSET = 2;
-const CLIP_BOX = 4;
-const CLIP_RADII = 8;
-const CLIP_MASK = 12;
-const DPI = 16;
-
-/**
- * Buffers a frame's draws create, and resources they replace, released once
+ * Buffers a frame's draws write, and resources they replace, given back once
  * the frame is submitted.
  *
- * A mark mints a buffer per draw and WebGPU frees none of them on its own, so
+ * A mark writes a buffer per draw and WebGPU frees none of them on its own, so
  * a hovered chart was creating hundreds a frame and holding every one, which
- * reached tens of gigabytes. Destroying is safe after submit: an implementation
- * keeps a buffer alive until the commands referencing it have run.
+ * reached tens of gigabytes. A frame that draws what the last one drew wants
+ * the same buffers again, so a buffer goes back into a pool keyed by its size
+ * and its whole usage, and the next draw asking for that pair writes into it
+ * rather than creating one. Keyed on the usage as a whole, because a uniform
+ * buffer handed to a vertex slot invalidates the frame.
+ *
+ * Writing into one again is safe: a frame takes its buffers between its await
+ * for the device and its submit, with nothing awaited in between, and gives
+ * them back when it ends. The next frame's writeBuffer then runs on the queue
+ * after the submit that read them. Destroying one is safe after submit as well,
+ * since an implementation keeps a buffer alive until the commands using it have
+ * run.
  */
 class FrameBuffers {
+  /** How many frames have ended, which is what a held entry is stamped with when a frame draws with it. */
+  frame = 0;
   private current: { destroy(): void }[] = [];
   private previous: { destroy(): void }[] = [];
+  private taken: GPUBuffer[] = [];
+  private free = new Map<string, GPUBuffer[]>();
+  private held = new Set<HeldBuffers<{ buffer: GPUBuffer }>>();
 
   hold<T extends { destroy(): void }>(resource: T): T {
     this.current.push(resource);
     return resource;
   }
 
+  /** Sweeps the cache at the end of every frame until it is empty. */
+  track(cache: HeldBuffers<{ buffer: GPUBuffer }>): void {
+    this.held.add(cache);
+  }
+
+  /** A buffer of at least this size and of this usage for the frame, from the pool where one is free. */
+  take(device: GPUDevice, label: string, size: number, usage: GPUBufferUsageFlags): GPUBuffer {
+    const bucket = bucketSize(size);
+    const buffer = this.free.get(poolKey(bucket, usage))?.pop() ?? device.createBuffer({ label, size: bucket, usage });
+    this.taken.push(buffer);
+    return buffer;
+  }
+
   /**
-   * Frees the frame before last. A capture and an image that finishes loading
-   * both submit again around a frame, so a buffer is only let go once a later
-   * frame has been through as well.
+   * Pools the buffers the frame took and destroys the pooled ones it did not
+   * take, so the pool holds one frame's worth and a chart that stops drawing
+   * something lets it go. What was handed to `hold` goes a frame later: a
+   * capture and an image that finishes loading both submit again around a
+   * frame, so one is only let go once a later frame has been through as well.
    */
   release(): void {
+    for (const cache of this.held) {
+      if (cache.sweep(this.frame)) {
+        this.held.delete(cache);
+      }
+    }
+    this.frame++;
     for (const resource of this.previous) {
       resource.destroy();
     }
     this.previous = this.current;
     this.current = [];
+    for (const unused of this.free.values()) {
+      for (const buffer of unused) {
+        buffer.destroy();
+      }
+    }
+    this.free.clear();
+    for (const buffer of this.taken) {
+      const key = poolKey(buffer.size, buffer.usage);
+      const stack = this.free.get(key);
+      if (stack) {
+        stack.push(buffer);
+      } else {
+        this.free.set(key, [buffer]);
+      }
+    }
+    this.taken = [];
   }
 }
 
+/**
+ * Bind groups and the buffers behind them, held across frames by the values
+ * they carry, for as long as frames keep drawing with them.
+ *
+ * An entry that neither the frame just ended nor the one before drew with goes,
+ * its buffer through `hold`. A fixed cap either kept the entries of values no
+ * frame draws any more, which is every one after a resize or under a moving
+ * gradient, or made a chart with more distinct values than the cap create and
+ * drop them in turn every frame. One frame that draws nothing, or gives up part
+ * way, does not empty it.
+ */
+export class HeldBuffers<V extends { buffer: GPUBuffer }> {
+  private readonly entries = new Map<string, { value: V; frame: number }>();
+
+  constructor(private readonly pool: FrameBuffers) {}
+
+  get(key: string): V | undefined {
+    const entry = this.entries.get(key);
+    if (!entry) {
+      return undefined;
+    }
+    entry.frame = this.pool.frame;
+    return entry.value;
+  }
+
+  set(key: string, value: V): void {
+    const old = this.entries.get(key);
+    if (old && old.value.buffer !== value.buffer) {
+      this.pool.hold(old.value.buffer);
+    }
+    this.entries.set(key, { value, frame: this.pool.frame });
+    this.pool.track(this);
+  }
+
+  /** Lets go of what the last two frames did not draw with, and says whether that emptied it. */
+  sweep(frame: number): boolean {
+    for (const [key, entry] of this.entries) {
+      if (entry.frame < frame - 1) {
+        this.entries.delete(key);
+        this.pool.hold(entry.value.buffer);
+      }
+    }
+    return this.entries.size === 0;
+  }
+}
+
+function poolKey(size: number, usage: GPUBufferUsageFlags): string {
+  return `${size}|${usage}`;
+}
+
+/**
+ * The size a frame buffer is made at, the next of four steps per power of two.
+ * Animated data whose counts change every frame never asked for a size the
+ * pool had, so it made and destroyed its buffers every frame. A buffer is at
+ * most a quarter larger than what is written into it, and a draw reads only
+ * as many vertices as it counts.
+ */
+function bucketSize(size: number): number {
+  const step = 2 ** Math.max(2, Math.floor(Math.log2(size)) - 2);
+  return Math.ceil(size / step) * step;
+}
+
 const pools = new WeakMap<GPUDevice, FrameBuffers>();
+
+/**
+ * Lets go of a device's pool and the held caches it sweeps. The canvas context
+ * keeps the device it was configured with, so a pool left keyed by it would
+ * keep all of them as long as the canvas lives. Their buffers go with the device.
+ */
+export function forgetPool(device: GPUDevice): void {
+  pools.delete(device);
+}
 
 /** The frame's buffers for a device, which die with it. */
 export function bufferPool(device: GPUDevice): FrameBuffers {
@@ -66,7 +172,7 @@ export function bufferPool(device: GPUDevice): FrameBuffers {
  * create then throws "size (32) is too large for the implementation".
  *
  * `lasting` keeps the buffer out of the frame pool, for the few that are held
- * across frames rather than rebuilt.
+ * across frames rather than written again.
  */
 export function uploadBuffer(
   device: GPUDevice,
@@ -76,10 +182,9 @@ export function uploadBuffer(
   lasting = false,
 ): GPUBuffer {
   const size = (data.byteLength + 3) & ~3;
-  const buffer = device.createBuffer({ label, size, usage });
-  if (!lasting) {
-    bufferPool(device).hold(buffer);
-  }
+  const buffer = lasting
+    ? device.createBuffer({ label, size, usage })
+    : bufferPool(device).take(device, label, size, usage);
   const bytes = new Uint8Array(data.buffer as ArrayBuffer, data.byteOffset, data.byteLength);
   // writeBuffer copies whole words, so an unaligned tail needs padding
   let src = bytes;
@@ -92,58 +197,14 @@ export function uploadBuffer(
 }
 
 /**
- * A mark's buffers and the uniform block they share. getMarkResources sets the
- * resolution, offset and clip before every draw, since the manager outlives the
- * frame that made it.
+ * A mark's vertex and instance buffers, labelled with the mark's name. The
+ * uniform block they draw with is the context's draw state, see drawState.ts.
  */
 export class BufferManager {
-  // a draw queued this frame may still read an evicted one, so the pool frees it later
-  private uniformCache = new LruMap<string, GPUBuffer>(MAX_UNIFORM_CACHE, buffer =>
-    bufferPool(this.device).hold(buffer),
-  );
-  private readonly uniforms = new Float32Array(UNIFORM_FLOATS);
-  /** The uniforms as the shared buffer cache keys them, until a setter changes one. */
-  private uniformKey: string | null = null;
-
   constructor(
     private readonly device: GPUDevice,
     private readonly bufferName: string,
-  ) {
-    this.uniforms[DPI] = 1;
-  }
-
-  createUniformBuffer(): GPUBuffer {
-    return uploadBuffer(
-      this.device,
-      `${this.bufferName} Uniform Buffer`,
-      this.uniforms,
-      GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    );
-  }
-
-  /**
-   * Uniform buffer for the current resolution and offset, reused across draws
-   * that share them. Marks that draw many times per frame would otherwise mint
-   * one per draw. Keyed by the values rather than shared outright, because the
-   * render queue defers every draw to the end of the frame: one buffer rewritten
-   * per group would hand every draw the last group's offset.
-   */
-  sharedUniformBuffer(): GPUBuffer {
-    const key = (this.uniformKey ??= this.uniforms.join(','));
-    let buffer = this.uniformCache.get(key);
-    if (!buffer) {
-      // cached across frames by value, so it cannot come from the frame pool
-      buffer = uploadBuffer(
-        this.device,
-        `${this.bufferName} Uniform`,
-        this.uniforms,
-        GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-        true,
-      );
-      this.uniformCache.set(key, buffer);
-    }
-    return buffer;
-  }
+  ) {}
 
   createGeometryBuffer(data: Float32Array, lasting = false): GPUBuffer {
     return uploadBuffer(
@@ -162,48 +223,5 @@ export class BufferManager {
       data,
       GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
     );
-  }
-
-  setResolution([width, height]: readonly [width: number, height: number]): void {
-    this.setUniform(0, width);
-    this.setUniform(1, height);
-  }
-
-  setOffset(x: number, y: number): void {
-    this.setUniform(OFFSET, x);
-    this.setUniform(OFFSET + 1, y);
-  }
-
-  setDpi(dpi: number): void {
-    this.setUniform(DPI, dpi || 1);
-  }
-
-  /**
-   * The rounded clip every draw from this mark is held to. A scissor rect is
-   * exact for a plain box and already carries every clip in the chain, so the
-   * shader is only told about the box whose corners it has to cut.
-   */
-  setClipRound(round?: { box: readonly number[]; radii: readonly number[] }): void {
-    for (let i = 0; i < 4; i++) {
-      this.setUniform(CLIP_BOX + i, round?.box[i] ?? 0);
-      this.setUniform(CLIP_RADII + i, round?.radii[i] ?? 0);
-    }
-  }
-
-  /**
-   * Whether a clip path's coverage mask is bound and should be read. The mask
-   * itself is a texture binding, and this is what tells the shader to look at
-   * it rather than at the placeholder bound when there is no path clip.
-   */
-  setClipMask(on: boolean): void {
-    this.setUniform(CLIP_MASK, on ? 1 : 0);
-  }
-
-  private setUniform(index: number, value: number): void {
-    const stored = Math.fround(value);
-    if (this.uniforms[index] !== stored) {
-      this.uniforms[index] = stored;
-      this.uniformKey = null;
-    }
   }
 }

@@ -21,7 +21,6 @@ import {
   strokeEnds,
   strokeRuns,
   type MarkModule,
-  uniformBindGroup,
   paintColour,
   rampOf,
   targetOf,
@@ -110,8 +109,7 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
 
   const res = getResources(device, ctx, vb);
 
-  const uniformBuffer = res.bufferManager.createUniformBuffer();
-  const outlineTarget = targetOf(ctx, device, res.outline.name, res.outline, res.bufferManager, uniformBuffer);
+  const outlineTarget = targetOf(ctx, device, res.outline.name, res.outline, res.bufferManager);
 
   const run = new DrawRun<SceneRule>(ctx._opaqueBackdrop, (rules, blend) => {
     const instanceBuffer = res.bufferManager.createInstanceBuffer(createAttributes(rules));
@@ -119,7 +117,7 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
       pipeline: res.pipelineFor(blend),
       drawCounts: [6, rules.length],
       vertexBuffers: [res.geometryBuffer, instanceBuffer],
-      bindGroups: [uniformBindGroup(ctx, device, drawName, uniformBuffer)],
+      bindGroups: [outlineTarget.uniforms],
       clip: ctx._clip,
     });
   });

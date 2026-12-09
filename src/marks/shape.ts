@@ -7,6 +7,7 @@ import geometryForItem, { itemTurn } from '../path/geometryForItem.js';
 import { blendKey, needsBackdrop } from '../util/blend.js';
 import type { Point } from '../types/geometry.js';
 import { Color, type RGBA } from '../util/color.js';
+import { bufferPool } from '../util/bufferManager.js';
 import { DrawRun } from '../util/drawRun.js';
 import { joinChunks } from '../util/geometryBatch.js';
 import {
@@ -28,7 +29,6 @@ import {
   strokeEnds,
   strokeRuns,
   type MarkModule,
-  uniformBindGroup,
   enqueueFill,
   paintOf,
   targetOf,
@@ -94,9 +94,8 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
 
   const res = getResources(device, ctx, vb);
 
-  const uniformBuffer = res.bufferManager.createUniformBuffer();
   const useCache = ctx._renderer.wgOptions.cacheShapes ?? true;
-  const fillTarget = targetOf(ctx, device, drawName, res, res.bufferManager, uniformBuffer);
+  const fillTarget = targetOf(ctx, device, drawName, res, res.bufferManager);
 
   // Solid fills share one draw in paint order, and a gradient fill or an outline
   // drawn on its own closes the run.
@@ -106,7 +105,7 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
       enqueueFill(fillTarget, data, null, blend);
     }
   });
-  const outlineTarget = targetOf(ctx, device, res.outline.name, res.outline, res.bufferManager, uniformBuffer);
+  const outlineTarget = targetOf(ctx, device, res.outline.name, res.outline, res.bufferManager);
   // Outlines draw after the fills, from one buffer the scene keeps. A sub pixel
   // stroke on a triangulated ribbon takes its coverage from MSAA, which can
   // only express quarter steps, so a 0.2 px country border came out patchy.
@@ -190,7 +189,7 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
         pipeline: res.outline.pipelineFor(run.blend),
         drawCounts: [6, run.count, 0, run.start],
         vertexBuffers: [buffer],
-        bindGroups: [uniformBindGroup(ctx, device, `${drawName}Stroke`, uniformBuffer)],
+        bindGroups: [outlineTarget.uniforms],
         clip: ctx._clip,
       });
     }
@@ -259,6 +258,7 @@ function outlineBuffer(device: GPUDevice, state: OutlineState, outlines: Outline
     let capacity = Math.max(bytes.byteLength, 4096);
     if (state.buffer) {
       capacity = Math.max(capacity, state.capacity * 2);
+      bufferPool(device).hold(state.buffer);
     }
     state.buffer = device.createBuffer({
       label: `${drawName} Outline`,

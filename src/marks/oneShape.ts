@@ -66,8 +66,7 @@ export function oneShapeMark({ type, name, shapeOf, maskOutline }: OneShapeMark)
     const geometry = geometryForItem(ctx, { ...item, stroke: undefined }, shapeGeom, true);
     const fillData = heldVertexData(geometry.fillTriangles, geometry.fillCount, fill.colour);
 
-    const uniformBuffer = res.bufferManager.createUniformBuffer();
-    const fillTarget = targetOf(ctx, device, name, res, res.bufferManager, uniformBuffer);
+    const fillTarget = targetOf(ctx, device, name, res, res.bufferManager);
 
     if (fillData.length > 0) {
       enqueueFill(fillTarget, fillData, fill.ramp, blend);
@@ -78,7 +77,7 @@ export function oneShapeMark({ type, name, shapeOf, maskOutline }: OneShapeMark)
       const lines = dash ? shapeOf(ctx, items, DASH_FLATNESS).lines : shapeGeom.lines;
       const data = segmentInstances(strokeRuns(lines, item), stroke.colour, item.strokeWidth ?? 1, strokeEnds(item));
       if (data) {
-        const outline = targetOf(ctx, device, res.outline.name, res.outline, res.bufferManager, uniformBuffer);
+        const outline = targetOf(ctx, device, res.outline.name, res.outline, res.bufferManager);
         // A ramp cannot be read back out of a coverage mask, so a gradient
         // stroke goes band by band whatever the mark asked for.
         if (!maskOutline || stroke.ramp) {
