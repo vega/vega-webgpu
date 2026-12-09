@@ -452,8 +452,9 @@ function quadInstances(items: SceneSymbolExt[], circle: boolean): Float32Array {
 }
 
 /**
- * Marks with fewer items draw through the frame pool every frame. Below this,
- * rebuilding them is cheaper than a held buffer and the scan that checks it.
+ * Marks with fewer items draw through the frame pool every frame. A small mark
+ * costs little to build again, and a chart with many of them would otherwise
+ * hold a buffer per mark.
  */
 const HELD_MIN_ITEMS = 1024;
 
@@ -601,8 +602,12 @@ function updateHeld(
   if (slotScratch.length < count) {
     slotScratch = new Uint32Array(count);
   }
+  // A slot is one more word per row, so past this many writing every row is
+  // less. A pan that moves every point stops collecting there.
+  const most = Math.min(Math.floor((count * CIRCLE_STRIDE) / (CIRCLE_STRIDE + 1)), maxScatterRows(device));
   const changed = changedScratch;
   changed.length = 0;
+  let all = false;
   for (let i = 0; i < count; i++) {
     const item = items[i];
     if (item !== before[i]) {
@@ -612,19 +617,22 @@ function updateHeld(
       if (!plainCircle(item) || blendKey(item.blend) !== held.blend) {
         return false;
       }
+      if (all) {
+        continue;
+      }
+      if (changed.length === most) {
+        all = true;
+        changed.length = 0;
+        continue;
+      }
       slotScratch[changed.length] = i;
       changed.push(item);
     }
   }
-  const rows = changed.length;
-  if (rows === 0) {
-    return true;
-  }
-  // a slot is one more word per row, so past this writing every row is less
-  if (rows * (CIRCLE_STRIDE + 1) >= count * CIRCLE_STRIDE || rows > maxScatterRows(device)) {
+  if (all) {
     device.queue.writeBuffer(held.buffer, 0, quadInstances(items, true));
-  } else {
-    scatterRows(device, held.buffer, slotScratch.subarray(0, rows), quadInstances(changed, true));
+  } else if (changed.length > 0) {
+    scatterRows(device, held.buffer, slotScratch.subarray(0, changed.length), quadInstances(changed, true));
   }
   changed.length = 0;
   return true;
