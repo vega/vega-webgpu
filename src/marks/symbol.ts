@@ -74,18 +74,18 @@ function getResources(device: GPUDevice, ctx: GPUVegaCanvasContext, vb: Bounds):
     const circleVertexManager = new VertexBufferManager(
       ['float32x2'], // position
       // center, radius, fill color, stroke color, stroke width
-      ['float32x2', 'float32', 'float32x4', 'float32x4', 'float32'],
+      ['float32x2', 'float32', 'unorm16x4', 'unorm16x4', 'float32'],
     );
     const circlePipelineFor = blendPipelines(ctx, device, drawName, drawName, circleVertexManager);
     const shapeVertexManager = new VertexBufferManager(
       ['float32x2'], // geometry position (centered on origin)
-      ['float32x2', 'float32x4', 'float32'], // instance center, color, angle
+      ['float32x2', 'unorm16x4', 'float32'], // instance center, color, angle
     );
     const shapePipelineFor = blendPipelines(ctx, device, `${drawName}Shape`, 'SymbolShape', shapeVertexManager);
     const sdfVertexManager = new VertexBufferManager(
       ['float32x2'], // unit quad position
       // center, size, fill color, stroke color, stroke width, angle
-      ['float32x2', 'float32', 'float32x4', 'float32x4', 'float32', 'float32'],
+      ['float32x2', 'float32', 'unorm16x4', 'unorm16x4', 'float32', 'float32'],
     );
     // One square for both the circle and the sdf quads: nothing culls, so the
     // winding the two used to differ by was never observable.
@@ -357,26 +357,27 @@ function drawGradientSymbol(
   }
 }
 
-/** Floats per triangulated shape instance: centre, colour, angle. */
-const SHAPE_STRIDE = 7;
+/** Words per triangulated shape instance: centre, colour as unorm16x4, angle. */
+const SHAPE_WORDS = 5;
 
 /** Instance rows for the items of a run that carry the paint being drawn. */
 function instanceData(group: SceneSymbolExt[], stroke: boolean): { data: Float32Array; count: number } {
-  const out = instanceScratch(group.length * SHAPE_STRIDE);
+  const out = instanceScratch(group.length * SHAPE_WORDS);
+  const words = new Uint32Array(out.buffer, out.byteOffset, out.length);
   let count = 0;
   for (const item of group) {
     const paint = stroke ? item.stroke : item.fill;
     if (!paint || paint === 'transparent') {
       continue;
     }
-    const base = count * SHAPE_STRIDE;
+    const base = count * SHAPE_WORDS;
     out[base] = item.x || 0;
     out[base + 1] = item.y || 0;
-    Color.write(out, base + 2, paint, item.opacity, stroke ? item.strokeOpacity : item.fillOpacity);
-    out[base + 6] = itemTurn(item);
+    Color.writeUnorm16(words, base + 2, paint, item.opacity, stroke ? item.strokeOpacity : item.fillOpacity);
+    out[base + 4] = itemTurn(item);
     count++;
   }
-  return { data: out.subarray(0, count * SHAPE_STRIDE), count };
+  return { data: out.subarray(0, count * SHAPE_WORDS), count };
 }
 
 function getShapeGeometry(
@@ -414,18 +415,19 @@ function getShapeGeometry(
   return entry;
 }
 
-/** Floats per circle instance: centre, radius, fill, stroke, width. */
-const CIRCLE_STRIDE = 12;
-/** Floats per sdf instance: centre, side, fill, stroke, width, angle. */
-const SDF_STRIDE = 13;
+/** Words per circle instance: centre, radius, fill and stroke as unorm16x4, width. */
+const CIRCLE_WORDS = 8;
+/** Words per sdf instance: centre, side, fill, stroke, width, angle. */
+const SDF_WORDS = 9;
 
 /**
  * Instance rows for the symbols drawn as one quad each: a circle, sized by its
  * radius, or a shape with a distance function, sized by its side and turned.
  */
 function quadInstances(items: SceneSymbolExt[], circle: boolean): Float32Array {
-  const stride = circle ? CIRCLE_STRIDE : SDF_STRIDE;
+  const stride = circle ? CIRCLE_WORDS : SDF_WORDS;
   const result = instanceScratch(items.length * stride);
+  const words = new Uint32Array(result.buffer, result.byteOffset, result.length);
   for (let i = 0, len = items.length; i < len; i++) {
     const item = items[i];
     const { fill, stroke, strokeWidth = 1, opacity = 1, fillOpacity = 1, strokeOpacity = 1 } = item;
@@ -434,11 +436,11 @@ function quadInstances(items: SceneSymbolExt[], circle: boolean): Float32Array {
     result[base] = item.x || 0;
     result[base + 1] = item.y || 0;
     result[base + 2] = circle ? side / 2 : side;
-    Color.write(result, base + 3, fill, opacity, fillOpacity);
-    Color.write(result, base + 7, stroke, opacity, strokeOpacity);
-    result[base + 11] = stroke ? strokeWidth : 0;
+    Color.writeUnorm16(words, base + 3, fill, opacity, fillOpacity);
+    Color.writeUnorm16(words, base + 5, stroke, opacity, strokeOpacity);
+    result[base + 7] = stroke ? strokeWidth : 0;
     if (!circle) {
-      result[base + 12] = itemTurn(item);
+      result[base + 8] = itemTurn(item);
     }
   }
   return result;
