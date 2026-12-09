@@ -116,6 +116,15 @@ export class HeldBuffers<V extends { buffer: GPUBuffer }> {
     this.pool.track(this);
   }
 
+  /** Lets go of an entry before the sweep would, for one that will not be drawn with again. */
+  delete(key: string): void {
+    const entry = this.entries.get(key);
+    if (entry) {
+      this.entries.delete(key);
+      this.pool.hold(entry.value.buffer);
+    }
+  }
+
   /** Lets go of what the last two frames did not draw with, and says whether that emptied it. */
   sweep(frame: number): boolean {
     for (const [key, entry] of this.entries) {

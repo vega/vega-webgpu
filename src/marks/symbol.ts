@@ -4,9 +4,10 @@ import type { SceneSymbolExt } from '../types/scene.js';
 import geometryForItem, { itemTurn } from '../path/geometryForItem.js';
 import { symbol as symbolShapeGeometry } from '../path/shapes.js';
 import { DASH_FLATNESS } from '../path/geometryForPath.js';
-import { BufferManager, bufferPool } from '../util/bufferManager.js';
+import { BufferManager, bufferPool, HeldBuffers, uploadBuffer } from '../util/bufferManager.js';
 import { LruMap } from '../util/lru.js';
-import { blendKey } from '../util/blend.js';
+import { blendKey, needsBackdrop } from '../util/blend.js';
+import { maxScatterRows, scatterRows } from '../util/scatterRows.js';
 import { Color } from '../util/color.js';
 import { hasSdf, sdfMiter } from '../shaders/symbolSdf.js';
 import { joinStyleOf } from '../util/join.js';
@@ -66,6 +67,8 @@ interface SymbolResources {
   colorVertexManager: VertexBufferManager;
   solidPipelineFor: (blend: string) => GPURenderPipeline;
   gradientPipelineFor: (blend: string) => GPURenderPipeline;
+  /** Circle rows of the large marks, by heldKey. */
+  held: HeldBuffers<HeldCircles>;
 }
 
 function getResources(device: GPUDevice, ctx: GPUVegaCanvasContext, vb: Bounds): SymbolResources {
@@ -120,6 +123,7 @@ function getResources(device: GPUDevice, ctx: GPUVegaCanvasContext, vb: Bounds):
       colorVertexManager,
       solidPipelineFor,
       gradientPipelineFor,
+      held: new HeldBuffers(bufferPool(device)),
     };
   });
 }
@@ -133,6 +137,9 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
   const res = getResources(device, ctx, vb);
   // every symbol pipeline shares the layout, so one group serves each shape and blend
   const uniforms = drawUniforms(ctx, device);
+  if (items.length >= HELD_MIN_ITEMS && drawHeldCircles(ctx, device, res, uniforms, scene, items)) {
+    return;
+  }
   // Built for the first dashed or gradient symbol, and kept for the rest.
   let outline: DrawTarget | null = null;
   let gradient: DrawTarget | null = null;
@@ -442,6 +449,185 @@ function quadInstances(items: SceneSymbolExt[], circle: boolean): Float32Array {
     }
   }
   return result;
+}
+
+/**
+ * Marks with fewer items draw through the frame pool every frame. Below this,
+ * rebuilding them is cheaper than a held buffer and the scan that checks it.
+ */
+const HELD_MIN_ITEMS = 1024;
+
+/** A mark's circle rows, held on the GPU between frames. */
+interface HeldCircles {
+  buffer: GPUBuffer;
+  /** The items in the order of their rows. A copy, since vega sorts a mark's items in place. */
+  items: SceneSymbolExt[];
+  blend: string;
+  /** The `now` of the frame that last brought the rows up to date. */
+  at: number;
+}
+
+const heldKeys = new WeakMap<GPUVegaScene, string>();
+let nextHeldKey = 0;
+
+function heldKey(scene: GPUVegaScene): string {
+  let key = heldKeys.get(scene);
+  if (key === undefined) {
+    key = String(nextHeldKey++);
+    heldKeys.set(scene, key);
+  }
+  return key;
+}
+
+/**
+ * A symbol the circle draw takes as it is: no dash, gradient or walked join,
+ * which the item loop splits out of the run. What it reads is also all the
+ * circle rows are made of, so an item vega did not report keeps both.
+ */
+function plainCircle(item: SceneSymbolExt): boolean {
+  return (
+    symbolShape(item) === 'circle' &&
+    !dashPatternOf(item) &&
+    !rampOf(item.fill, item.bounds) &&
+    !rampOf(item.stroke, item.bounds) &&
+    !walksJoin(item)
+  );
+}
+
+/** The blend a mark of plain circles draws in as one run, or null for a mark that is not one. */
+function oneCircleRun(items: SceneSymbolExt[], opaqueBackdrop: boolean): string | null {
+  const blend = blendKey(items[0].blend);
+  if (needsBackdrop(blend, opaqueBackdrop)) {
+    return null;
+  }
+  for (const item of items) {
+    if (!plainCircle(item) || blendKey(item.blend) !== blend) {
+      return null;
+    }
+  }
+  return blend;
+}
+
+let slotScratch = new Uint32Array(0);
+const changedScratch: SceneSymbolExt[] = [];
+
+/**
+ * Draws a large mark of plain circles from rows held on the GPU, rewriting
+ * only the rows of the items vega reported since the frame before.
+ *
+ * vega stamps every item it changes through the renderer's `dirty()`, see
+ * FrameChanges. A brush recolours a few thousand of a mark's points per move,
+ * and leaves every point alone on half of them, where the item loop rebuilt
+ * and uploaded all rows every frame. The held rows are taken only when the
+ * mark drew in the frame before and its items are the same ones in the same
+ * order, compared item by item: vega reports an added or removed item, but
+ * sorts a mark's items in place without reporting the ones that only moved.
+ *
+ * Returns false for a mark that is not one run of plain circles, which the
+ * item loop draws.
+ */
+function drawHeldCircles(
+  ctx: GPUVegaCanvasContext,
+  device: GPUDevice,
+  res: SymbolResources,
+  uniforms: GPUBindGroup,
+  scene: GPUVegaScene,
+  items: SceneSymbolExt[],
+): boolean {
+  const key = heldKey(scene);
+  const { since, now } = ctx._changes;
+  let held = res.held.get(key);
+  // drawn once already this frame, or in the frame before and brought up to date
+  const current =
+    held !== undefined &&
+    (held.at === now ||
+      (held.at === since &&
+        !needsBackdrop(held.blend, ctx._opaqueBackdrop) &&
+        updateHeld(device, held, items, scene, since)));
+  if (held && current) {
+    held.at = now;
+  } else {
+    const blend = oneCircleRun(items, ctx._opaqueBackdrop);
+    if (blend === null || items.length * CIRCLE_STRIDE * 4 > device.limits.maxStorageBufferBindingSize) {
+      res.held.delete(key);
+      return false;
+    }
+    const rows = quadInstances(items, true);
+    let buffer = held?.buffer;
+    if (buffer && buffer.size === rows.byteLength) {
+      device.queue.writeBuffer(buffer, 0, rows);
+    } else {
+      const usage = GPUBufferUsage.VERTEX | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
+      buffer = uploadBuffer(device, `${drawName} Held Circles`, rows, usage, true);
+    }
+    held = { buffer, items: items.slice(), blend, at: now };
+    res.held.set(key, held);
+  }
+  ctx._renderQueue.enqueue({
+    pipeline: res.circlePipelineFor(held.blend),
+    drawCounts: [6, held.items.length],
+    vertexBuffers: [res.quadGeometry, held.buffer],
+    bindGroups: [uniforms],
+    clip: ctx._clip,
+  });
+  return true;
+}
+
+/**
+ * Brings held rows up to date with the items vega reported since `since`, and
+ * says whether it could. It cannot for different items or a different order,
+ * or a reported item that is no longer a plain circle in the same blend.
+ */
+function updateHeld(
+  device: GPUDevice,
+  held: HeldCircles,
+  items: SceneSymbolExt[],
+  scene: GPUVegaScene,
+  since: number,
+): boolean {
+  const count = items.length;
+  const before = held.items;
+  if (count !== before.length) {
+    return false;
+  }
+  if (!((scene._changed ?? -1) > since)) {
+    for (let i = 0; i < count; i++) {
+      if (items[i] !== before[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (slotScratch.length < count) {
+    slotScratch = new Uint32Array(count);
+  }
+  const changed = changedScratch;
+  changed.length = 0;
+  for (let i = 0; i < count; i++) {
+    const item = items[i];
+    if (item !== before[i]) {
+      return false;
+    }
+    if ((item._changed ?? -1) > since) {
+      if (!plainCircle(item) || blendKey(item.blend) !== held.blend) {
+        return false;
+      }
+      slotScratch[changed.length] = i;
+      changed.push(item);
+    }
+  }
+  const rows = changed.length;
+  if (rows === 0) {
+    return true;
+  }
+  // a slot is one more word per row, so past this writing every row is less
+  if (rows * (CIRCLE_STRIDE + 1) >= count * CIRCLE_STRIDE || rows > maxScatterRows(device)) {
+    device.queue.writeBuffer(held.buffer, 0, quadInstances(items, true));
+  } else {
+    scatterRows(device, held.buffer, slotScratch.subarray(0, rows), quadInstances(changed, true));
+  }
+  changed.length = 0;
+  return true;
 }
 
 export default { draw } satisfies MarkModule;
