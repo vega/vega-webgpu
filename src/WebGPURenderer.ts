@@ -346,6 +346,9 @@ export default class WebGPURenderer extends Renderer {
    * compares the device it was made on, so it rebuilds on the next one itself.
    */
   private _dropDevice(): void {
+    if (this._device) {
+      forgetPool(this._device);
+    }
     this._device = null;
     this._gpuTimer = null;
     this._clipMasks = [];
@@ -448,10 +451,7 @@ export default class WebGPURenderer extends Renderer {
     const device = this._device;
     this._gpuTimer?.destroy();
     this._dropDevice();
-    if (device) {
-      forgetPool(device);
-      device.destroy();
-    }
+    device?.destroy();
   }
 
   /**
@@ -500,7 +500,12 @@ export default class WebGPURenderer extends Renderer {
     if (this._skipEmptyFrame()) {
       return;
     }
+    const finalized = this._finalized;
     const { device, ctx } = await this._reinit();
+    if (device !== this._device || this._finalized !== finalized) {
+      this._dropFrame(this._finalized !== finalized);
+      return;
+    }
 
     this._applySampleCount(ctx);
     this._queue.startFrame((blendMode, clip) => blendCompositeElement(ctx, device, blendMode, clip));
@@ -614,6 +619,23 @@ export default class WebGPURenderer extends Renderer {
     return true;
   }
 
+  /**
+   * Gives up a frame whose device went while it waited for one, through
+   * finalize(), a new canvas or a loss. Drawing on would fill the caches that
+   * let go of that device again, on a device that is gone. A first device can
+   * arrive after finalize() already ran, so that one goes here.
+   */
+  private _dropFrame(finalized: boolean): void {
+    if (finalized) {
+      this._releaseGpu();
+    }
+    this._offFrame = false;
+    const capture = this._capture;
+    this._capture = null;
+    capture?.reject(new Error('[vega-webgpu] The device went away before the frame was drawn.'));
+    this._finishFrame();
+  }
+
   private _endFrame(t1: number, t2: number): void {
     if (this.wgOptions.debugLog === true) {
       const t3 = performance.now();
@@ -635,7 +657,11 @@ export default class WebGPURenderer extends Renderer {
   async captureFrame(timeoutMs = CAPTURE_TIMEOUT_MS): Promise<{ width: number; height: number; data: Uint8Array }> {
     try {
       return await this._captureOnce(timeoutMs);
-    } catch {
+    } catch (err) {
+      // a retry would take a new device for a renderer that is going away
+      if (this._finalized) {
+        throw err;
+      }
       // A device that goes away mid-capture takes its readback buffer with it,
       // and mapAsync then rejects with the instance already gone. Rebuild and
       // take the frame again, letting a second failure through.
