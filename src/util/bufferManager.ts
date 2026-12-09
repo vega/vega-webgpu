@@ -36,9 +36,10 @@ class FrameBuffers {
     this.held.add(cache);
   }
 
-  /** A buffer of this size and usage for the frame, from the pool where one is free. */
+  /** A buffer of at least this size and of this usage for the frame, from the pool where one is free. */
   take(device: GPUDevice, label: string, size: number, usage: GPUBufferUsageFlags): GPUBuffer {
-    const buffer = this.free.get(poolKey(size, usage))?.pop() ?? device.createBuffer({ label, size, usage });
+    const bucket = bucketSize(size);
+    const buffer = this.free.get(poolKey(bucket, usage))?.pop() ?? device.createBuffer({ label, size: bucket, usage });
     this.taken.push(buffer);
     return buffer;
   }
@@ -129,6 +130,18 @@ export class HeldBuffers<V extends { buffer: GPUBuffer }> {
 
 function poolKey(size: number, usage: GPUBufferUsageFlags): string {
   return `${size}|${usage}`;
+}
+
+/**
+ * The size a frame buffer is made at, the next of four steps per power of two.
+ * Animated data whose counts change every frame never asked for a size the
+ * pool had, so it made and destroyed its buffers every frame. A buffer is at
+ * most a quarter larger than what is written into it, and a draw reads only
+ * as many vertices as it counts.
+ */
+function bucketSize(size: number): number {
+  const step = 2 ** Math.max(2, Math.floor(Math.log2(size)) - 2);
+  return Math.ceil(size / step) * step;
 }
 
 const pools = new WeakMap<GPUDevice, FrameBuffers>();
