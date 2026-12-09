@@ -135,6 +135,9 @@ export default class WebGPURenderer extends Renderer {
   ): this {
     // re-initializing this renderer, or taking the element off another one
     this._releaseGpu();
+    // vega initializes the same renderer again when its view moves to a new
+    // element, and one finalized before draws again from here
+    this._finalized = false;
     if (el) {
       const held = holders.get(el);
       if (held && held !== this) {
@@ -464,8 +467,9 @@ export default class WebGPURenderer extends Renderer {
    * Releases the GPU device and everything built on it.
    *
    * vega's own View.finalize does not reach the renderer, so a page that
-   * creates and discards views leaks a device each time. Nothing recreates one
-   * after this, so call it when the view is going away for good.
+   * creates and discards views leaks a device each time. After this the
+   * renderer draws nothing and asks for no device until it is initialized
+   * again, so call it when the view is going away for good.
    */
   finalize(): void {
     this._finalized = true;
@@ -502,14 +506,18 @@ export default class WebGPURenderer extends Renderer {
 
   private async _frame(scene: GPUVegaScene, markTypes?: string[], settle?: boolean): Promise<void> {
     const tFrameStart = performance.now();
+    // a render, a frame() or a capture would each ask for a new device here
+    if (this._finalized) {
+      this._leaveFrame(true);
+      return;
+    }
     // ahead of the device, since configuring the context checks the canvas size too
     if (this._skipEmptyFrame()) {
       return;
     }
-    const finalized = this._finalized;
     const { device, ctx } = await this._reinit();
-    if (device !== this._device || this._finalized !== finalized) {
-      this._leaveFrame(this._finalized !== finalized);
+    if (device !== this._device || this._finalized) {
+      this._leaveFrame(this._finalized);
       return;
     }
 
@@ -630,10 +638,11 @@ export default class WebGPURenderer extends Renderer {
    * finalize(), a new canvas, a loss or a capture retry. Drawing on would fill
    * the caches that let go of that device again, on a device that is gone.
    *
-   * After finalize() nothing draws again, and a first device that only arrived
-   * after it goes here. Otherwise whatever dropped the device decides about the
-   * next frame, and a waiting capture, which can be a capture retry's, is left
-   * to it. If no frame is coming, one is drawn for the capture.
+   * After finalize() nothing draws again. A frame that starts after it, and a
+   * first device that only arrived after it, go here. Otherwise whatever
+   * dropped the device decides about the next frame, and a waiting capture,
+   * which can be a capture retry's, is left to it. If no frame is coming, one
+   * is drawn for the capture.
    */
   private _leaveFrame(finalized: boolean): void {
     this._offFrame = false;

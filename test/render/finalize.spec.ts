@@ -5,6 +5,8 @@ interface TestRenderer {
   wgOptions?: { offscreen: boolean };
   render(scene: unknown): unknown;
   renderAsync(scene: unknown): Promise<unknown>;
+  frame(): unknown;
+  captureFrame(): Promise<unknown>;
   finalize(): void;
   device(): GPUDevice | null;
   _renderPromise: Promise<void>;
@@ -12,6 +14,7 @@ interface TestRenderer {
 
 interface TestView {
   runAsync(): Promise<unknown>;
+  initialize(el: HTMLElement): unknown;
   finalize(): void;
   scenegraph(): { root: unknown };
   _renderer: TestRenderer;
@@ -101,4 +104,78 @@ test('a frame waiting for its device stops at finalize', async ({ page }) => {
   expect(out.first.devices, 'the first frame asks for a device').toBe(1);
   expect(out.first.destroyed, 'and lets it go').toBe(1);
   expect(out.first.device, 'the renderer still has a device').toBe(false);
+});
+
+/**
+ * A render, a frame() or a capture after finalize() would each ask for a new
+ * device for a renderer that is going away, so none of them draws. vega
+ * initializes the same renderer again when its view moves to a new element,
+ * and from there it draws again.
+ */
+test('nothing draws after finalize until the renderer is initialized again', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.goto(harnessUrl('spec', 'bar'));
+  await waitForRender(page);
+  const out = await page.evaluate(async () => {
+    const counts = { buffers: 0, devices: 0, submits: 0 };
+    const createBuffer = GPUDevice.prototype.createBuffer;
+    GPUDevice.prototype.createBuffer = function (d: GPUBufferDescriptor) {
+      counts.buffers++;
+      return createBuffer.call(this, d);
+    };
+    const requestDevice = GPUAdapter.prototype.requestDevice;
+    GPUAdapter.prototype.requestDevice = function (...a: unknown[]) {
+      counts.devices++;
+      return requestDevice.apply(this, a as never);
+    };
+    const submit = GPUQueue.prototype.submit;
+    GPUQueue.prototype.submit = function (buffers: Iterable<GPUCommandBuffer>) {
+      counts.submits++;
+      return submit.call(this, buffers);
+    };
+    const view = (window as unknown as { view: TestView }).view;
+    const r = view._renderer;
+    const scene = view.scenegraph().root;
+    await r.renderAsync(scene);
+
+    r.finalize();
+    const before = { ...counts };
+    await r.renderAsync(scene);
+    r.frame();
+    await r._renderPromise;
+    const captured = await r.captureFrame().then(
+      () => true,
+      () => false,
+    );
+    const after = {
+      devices: counts.devices - before.devices,
+      buffers: counts.buffers - before.buffers,
+      submits: counts.submits - before.submits,
+      device: r.device() !== null,
+      captured,
+    };
+
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    view.initialize(el);
+    const start = { ...counts };
+    await view.runAsync();
+    const again = {
+      same: view._renderer === r,
+      devices: counts.devices - start.devices,
+      submits: counts.submits - start.submits,
+    };
+    view.finalize();
+    r.finalize();
+    return { after, again };
+  });
+  console.log(JSON.stringify(out));
+  expect(out.after.devices, 'devices asked for after finalize').toBe(0);
+  expect(out.after.buffers, 'buffers made after finalize').toBe(0);
+  expect(out.after.submits, 'frames submitted after finalize').toBe(0);
+  expect(out.after.device, 'the renderer has a device again').toBe(false);
+  expect(out.after.captured, 'a capture after finalize goes through').toBe(false);
+  expect(out.again.same, 'vega keeps the renderer when it initializes it again').toBe(true);
+  expect(out.again.devices, 'initialized again it asks for a device').toBe(1);
+  expect(out.again.submits, 'and draws').toBeGreaterThan(0);
 });
