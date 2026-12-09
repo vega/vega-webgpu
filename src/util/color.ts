@@ -84,24 +84,45 @@ function readCss(s: string): CssColor | null {
   return [r, g, b, a].every(Number.isFinite) ? [r, g, b, a] : null;
 }
 
+/** A colour's unscaled rgba, and its colour channels already packed as unorm16. */
+interface Resolved {
+  rgba: RGBA;
+  /** r in the low half of the word, g in the high half. */
+  rg: number;
+  /** b in the low half, the high half takes the alpha of each item. */
+  b: number;
+}
+
+function resolved(rgba: RGBA): Resolved {
+  return { rgba, rg: unorm16(rgba[0]) | (unorm16(rgba[1]) << 16), b: unorm16(rgba[2]) };
+}
+
+/** NaN goes to 0, as no fixed point value can hold it. */
+function unorm16(value: number): number {
+  return value >= 1 ? 0xffff : value > 0 ? Math.round(value * 0xffff) : 0;
+}
+
+const TRANSPARENT_RESOLVED = resolved(TRANSPARENT);
+const GRADIENT_FALLBACK_RESOLVED = resolved(GRADIENT_FALLBACK);
+
 export class Color {
-  private static cache: Record<string, RGBA> = {};
+  private static cache: Record<string, Resolved> = {};
 
   /** The colour's unscaled rgba, cached per string. */
-  private static resolve(value: SceneColor | null | undefined): RGBA {
+  private static resolve(value: SceneColor | null | undefined): Resolved {
     if (value == null || value === 'transparent') {
-      return TRANSPARENT;
+      return TRANSPARENT_RESOLVED;
     }
     if (isGradient(value)) {
       warnOnce('gradient', '[vega-webgpu] A gradient on an item without bounds is drawn as a flat colour.');
-      return GRADIENT_FALLBACK;
+      return GRADIENT_FALLBACK_RESOLVED;
     }
-    let rgba = Color.cache[value];
-    if (rgba === undefined) {
-      rgba = parse(value);
-      Color.cache[value] = rgba;
+    let entry = Color.cache[value];
+    if (entry === undefined) {
+      entry = resolved(parse(value));
+      Color.cache[value] = entry;
     }
-    return rgba;
+    return entry;
   }
 
   /**
@@ -109,7 +130,7 @@ export class Color {
    * fill or stroke opacity applied. Unset becomes transparent.
    */
   static from(value: SceneColor | null | undefined, opacity = 1.0, fsOpacity = 1.0): RGBA {
-    const [r, g, b, a] = Color.resolve(value);
+    const [r, g, b, a] = Color.resolve(value).rgba;
     return [r, g, b, a * opacity * fsOpacity];
   }
 
@@ -125,10 +146,28 @@ export class Color {
     opacity = 1.0,
     fsOpacity = 1.0,
   ): void {
-    const rgba = Color.resolve(value);
+    const rgba = Color.resolve(value).rgba;
     out[index] = rgba[0];
     out[index + 1] = rgba[1];
     out[index + 2] = rgba[2];
     out[index + 3] = rgba[3] * opacity * fsOpacity;
+  }
+
+  /**
+   * The same as two words of an `unorm16x4` attribute, half the bytes of four
+   * floats. Not `unorm8x4`, which would match the canvas for the colour but not
+   * for the alpha: an opacity of 0.01 comes out 18% too strong at 8 bits, and a
+   * hundred such points stacked end up 15 of 255 levels off.
+   */
+  static writeUnorm16(
+    out: Uint32Array,
+    index: number,
+    value: SceneColor | null | undefined,
+    opacity = 1.0,
+    fsOpacity = 1.0,
+  ): void {
+    const entry = Color.resolve(value);
+    out[index] = entry.rg;
+    out[index + 1] = entry.b | (unorm16(entry.rgba[3] * opacity * fsOpacity) << 16);
   }
 }
