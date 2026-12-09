@@ -800,23 +800,38 @@ export function blendCompositeElement(
   clip: ClipRect | undefined,
 ): QueueElement {
   const pipeline = getBlendResources(device, ctx).compositeFor(blend);
-  const targets = ctx._renderer.blendTargets(device, ctx._sampleCount);
+  const { resolve, backdrop } = ctx._renderer.blendTargets(device, ctx._sampleCount);
   return {
     pipeline,
     drawCounts: [3],
     vertexBuffers: [],
-    bindGroups: [
-      device.createBindGroup({
-        label: 'Blend Composite Bind Group',
-        layout: groupLayout(device, 'composite'),
-        entries: [
-          { binding: 0, resource: viewOf(targets.resolve) },
-          { binding: 1, resource: viewOf(targets.backdrop) },
-        ],
-      }),
-    ],
+    bindGroups: [compositeGroup(device, resolve, backdrop)],
     clip,
   };
+}
+
+const compositeGroups = new WeakMap<GPUTexture, { backdrop: GPUTexture; group: GPUBindGroup }>();
+
+/**
+ * The group a layer is folded back through, held by the two textures it reads.
+ * Both are made again on a resize or a new device and nothing else changes
+ * them, so a layered draw no longer makes a bind group every frame.
+ */
+function compositeGroup(device: GPUDevice, resolve: GPUTexture, backdrop: GPUTexture): GPUBindGroup {
+  const held = compositeGroups.get(resolve);
+  if (held?.backdrop === backdrop) {
+    return held.group;
+  }
+  const group = device.createBindGroup({
+    label: 'Blend Composite Bind Group',
+    layout: groupLayout(device, 'composite'),
+    entries: [
+      { binding: 0, resource: viewOf(resolve) },
+      { binding: 1, resource: viewOf(backdrop) },
+    ],
+  });
+  compositeGroups.set(resolve, { backdrop, group });
+  return group;
 }
 
 /** Box the instances cover, in their own space, grown by `reach`. */

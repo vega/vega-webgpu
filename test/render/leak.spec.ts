@@ -233,16 +233,18 @@ test('a resize lets go of what the old size held', async ({ page }) => {
 /**
  * Gradients, the masks a stroked trail is drawn through and the uniforms of a
  * mark under a clip path are held by what they carry, apart from the plain
- * uniforms the cases above count. A settled frame reuses them, and a resize,
- * which changes all of them, lets the old ones go. A gradient's params and a
- * trail's mask follow their item's box, which a resize leaves alone, so the
- * first item also moves a pixel a frame for a while.
+ * uniforms the cases above count. The group a layered blend mode is folded
+ * back through is held by the textures it reads. A settled frame reuses them,
+ * and a resize, which changes all of them, lets the old ones go. A gradient's
+ * params and a trail's mask follow their item's box, which a resize leaves
+ * alone, so the first item also moves a pixel a frame for a while.
  */
-// whether moving the first item makes anything new, which the item under the clip does not
+// whether moving the first item makes anything new, which the item under the clip and the backdrop rect do not
 for (const [scene, moveMakes] of [
   ['gradient-alpha', true],
   ['trail-stroked', true],
   ['clip-path-round', false],
+  ['blend-readback', false],
 ] as const) {
   test(`${scene} holds its bind groups and lets go of them on a resize or a move`, async ({ page }) => {
     test.setTimeout(180_000);
