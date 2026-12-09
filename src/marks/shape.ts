@@ -7,6 +7,7 @@ import geometryForItem, { itemTurn } from '../path/geometryForItem.js';
 import { blendKey, needsBackdrop } from '../util/blend.js';
 import type { Point } from '../types/geometry.js';
 import { Color, type RGBA } from '../util/color.js';
+import { bufferPool } from '../util/bufferManager.js';
 import { DrawRun } from '../util/drawRun.js';
 import { joinChunks } from '../util/geometryBatch.js';
 import {
@@ -257,6 +258,7 @@ function outlineBuffer(device: GPUDevice, state: OutlineState, outlines: Outline
     let capacity = Math.max(bytes.byteLength, 4096);
     if (state.buffer) {
       capacity = Math.max(capacity, state.capacity * 2);
+      bufferPool(device).hold(state.buffer);
     }
     state.buffer = device.createBuffer({
       label: `${drawName} Outline`,
