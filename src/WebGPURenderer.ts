@@ -333,6 +333,9 @@ export default class WebGPURenderer extends Renderer {
         usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
         alphaMode: 'premultiplied',
       });
+    } else {
+      // it lasted into a second frame, so a later loss counts from zero
+      this._recoveries = 0;
     }
     return { device, ctx: this._ctx };
   }

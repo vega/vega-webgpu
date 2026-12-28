@@ -163,3 +163,79 @@ test('a view recovers from a lost device', async ({ page }) => {
   expect(out.deviceReplaced, 'the lost device should be replaced').toBe(true);
   expect(out.after, 'the picture should come back after a device loss').toBeCloseTo(out.before, 3);
 });
+
+/** The bound on recoveries counts losses in a row, so a view that drew again on its device comes back from each. */
+test('a view recovers from every loss it drew between', async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.goto(harnessUrl('spec', 'bar'));
+  await waitForRender(page, 90_000);
+  const out = await page.evaluate(async () => {
+    const r = (window as unknown as { view: { _renderer: Record<string, unknown> } }).view._renderer;
+    const capture = r.captureFrame as () => Promise<Capture>;
+    const recovered = [];
+    for (let i = 0; i < 5; i++) {
+      const lost = r._device as GPUDevice;
+      lost.destroy();
+      const deadline = performance.now() + 5000;
+      while ((!r._device || r._device === lost) && performance.now() < deadline) {
+        await new Promise(res => setTimeout(res, 50));
+      }
+      await r._renderPromise;
+      recovered.push(!!r._device && r._device !== lost);
+      if (!r._device || r._device === lost) {
+        break;
+      }
+      // a second frame on the new device
+      await capture.call(r);
+    }
+    const shot = await capture.call(r);
+    return { recovered, ink: (window as unknown as HarnessWindow).__ink(shot) };
+  });
+  console.log(JSON.stringify(out));
+  expect(out.recovered, 'the view came back after each loss').toEqual([true, true, true, true, true]);
+  expect(out.ink, 'and draws').toBeGreaterThan(0.01);
+});
+
+/**
+ * On a runner with no compositor a view that draws into the canvas loses the
+ * device in every frame. Recovering from that would ask for devices forever.
+ */
+test('a view stops recovering when every new device is lost in its first frame', async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.goto(harnessUrl('spec', 'bar'));
+  await waitForRender(page, 90_000);
+  const out = await page.evaluate(async () => {
+    const r = (window as unknown as { view: { _renderer: Record<string, unknown> } }).view._renderer;
+    const request = GPUAdapter.prototype.requestDevice;
+    let taken = 0;
+    let doomed = true;
+    GPUAdapter.prototype.requestDevice = async function (this: GPUAdapter, descriptor?: GPUDeviceDescriptor) {
+      const device = await request.call(this, descriptor);
+      taken++;
+      const submit = device.queue.submit.bind(device.queue);
+      device.queue.submit = (buffers: Iterable<GPUCommandBuffer>) => {
+        submit(buffers);
+        if (doomed) {
+          setTimeout(() => device.destroy());
+        }
+      };
+      return device;
+    };
+    (r._device as GPUDevice).destroy();
+    const deadline = performance.now() + 5000;
+    while (performance.now() < deadline && (taken < 3 || r._device)) {
+      await new Promise(res => setTimeout(res, 50));
+    }
+    // long enough for a few more rounds, were there any
+    await new Promise(res => setTimeout(res, 1000));
+    const stopped = { taken, device: !!r._device };
+
+    doomed = false;
+    const shot = await (r.captureFrame as () => Promise<Capture>).call(r);
+    return { ...stopped, ink: (window as unknown as HarnessWindow).__ink(shot) };
+  });
+  console.log(JSON.stringify(out));
+  expect(out.taken, 'three new devices, then it stops').toBe(3);
+  expect(out.device, 'and keeps none').toBe(false);
+  expect(out.ink, 'the next frame takes a device again and draws').toBeGreaterThan(0.01);
+});
