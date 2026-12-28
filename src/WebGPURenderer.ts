@@ -767,7 +767,10 @@ export default class WebGPURenderer extends Renderer {
     encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow }, [width, height, 1]);
     device.queue.submit([encoder.finish()]);
 
-    await buffer.mapAsync(GPUMapMode.READ);
+    await buffer.mapAsync(GPUMapMode.READ).catch(err => {
+      buffer.destroy();
+      throw err;
+    });
     const padded = new Uint8Array(buffer.getMappedRange());
     const data = new Uint8Array(width * height * 4);
     for (let y = 0; y < height; y++) {
