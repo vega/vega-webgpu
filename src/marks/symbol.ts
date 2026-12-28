@@ -8,7 +8,8 @@ import { BufferManager, bufferPool } from '../util/bufferManager.js';
 import { LruMap } from '../util/lru.js';
 import { blendKey } from '../util/blend.js';
 import { Color } from '../util/color.js';
-import { hasSdf } from '../shaders/symbolSdf.js';
+import { hasSdf, sdfMiter } from '../shaders/symbolSdf.js';
+import { joinStyleOf } from '../util/join.js';
 import { VertexBufferManager } from '../util/vertexManager.js';
 import {
   outlinePipelines,
@@ -25,7 +26,7 @@ import {
   markPipeline,
   strokeEnds,
   type MarkModule,
-  uniformBindGroup,
+  drawUniforms,
   enqueueFill,
   paintColour,
   rampOf,
@@ -130,21 +131,12 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
   }
 
   const res = getResources(device, ctx, vb);
-  const uniformBuffer = res.bufferManager.createUniformBuffer();
-
-  let circleBindGroup: { group: GPUBindGroup; pipeline: GPURenderPipeline } | null = null;
+  // every symbol pipeline shares the layout, so one group serves each shape and blend
+  const uniforms = drawUniforms(ctx, device);
   // Built for the first dashed or gradient symbol, and kept for the rest.
   let outline: DrawTarget | null = null;
   let gradient: DrawTarget | null = null;
-  const outlineTarget = () =>
-    (outline ??= targetOf(
-      ctx,
-      device,
-      res.outline.name,
-      res.outline,
-      res.bufferManager,
-      res.bufferManager.sharedUniformBuffer(),
-    ));
+  const outlineTarget = () => (outline ??= targetOf(ctx, device, res.outline.name, res.outline, res.bufferManager));
   const gradientTarget = () =>
     (gradient ??= targetOf(
       ctx,
@@ -152,27 +144,17 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
       `${drawName}Fill`,
       { pipelineFor: res.solidPipelineFor, gradientPipelineFor: res.gradientPipelineFor },
       res.bufferManager,
-      res.bufferManager.sharedUniformBuffer(),
     ));
 
   const run = new DrawRun<SceneSymbolExt>(ctx._opaqueBackdrop, (symbols, runBlend) => {
     const shape = symbolShape(symbols[0]);
     if (shape === 'circle') {
-      const circlePipeline = res.circlePipelineFor(runBlend);
-      // A bind group belongs to the layout it was made from, so a mark whose
-      // items carry different blends cannot hold one across the change.
-      if (circleBindGroup === null || circleBindGroup.pipeline !== circlePipeline) {
-        circleBindGroup = {
-          group: uniformBindGroup(ctx, device, drawName, circlePipeline, uniformBuffer),
-          pipeline: circlePipeline,
-        };
-      }
       const instanceBuffer = res.bufferManager.createInstanceBuffer(quadInstances(symbols, true));
       ctx._renderQueue.enqueue({
-        pipeline: circlePipeline,
+        pipeline: res.circlePipelineFor(runBlend),
         drawCounts: [6, symbols.length],
         vertexBuffers: [res.quadGeometry, instanceBuffer],
-        bindGroups: [circleBindGroup.group],
+        bindGroups: [uniforms],
         clip: ctx._clip,
       });
     } else if (hasSdf(shape)) {
@@ -190,11 +172,11 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
         pipeline,
         drawCounts: [6, symbols.length],
         vertexBuffers: [res.quadGeometry, instanceBuffer],
-        bindGroups: [uniformBindGroup(ctx, device, `${drawName}Sdf`, pipeline, uniformBuffer)],
+        bindGroups: [uniforms],
         clip: ctx._clip,
       });
     } else {
-      drawShapeGroup(device, ctx, res, uniformBuffer, runBlend, symbols);
+      drawShapeGroup(ctx, res, uniforms, runBlend, symbols);
     }
   });
 
@@ -205,10 +187,10 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
     // run, with the stroke taken off it so it is not drawn solid underneath.
     const dash = dashPatternOf(item);
     // A ramp cannot come out of the distance function either, so a gradient
-    // stroke takes the same walk a dash does.
+    // stroke takes the same walk a dash does, and so does a join it cannot draw.
     const strokeRamp = rampOf(item.stroke, item.bounds);
     const fillRamp = rampOf(item.fill, item.bounds);
-    if (dash || strokeRamp) {
+    if (dash || strokeRamp || walksJoin(item)) {
       run.flush();
       // The fill first, which is the order canvas paints them in. Drawn after
       // the dash it covers the inner half of every run.
@@ -235,6 +217,21 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
 
 /** vega's defaults, which a symbol that sets neither is drawn with. */
 const symbolShape = (item: SceneSymbolExt): string => item.shape || 'circle';
+
+/**
+ * Whether a stroked shape's outline is walked rather than drawn by its distance
+ * function, which can only miter. That is a shape whose sharpest corner the
+ * item's limit would cut. Not the triangulated mesh, whose bevel on a wedge
+ * sticks out of its base.
+ */
+function walksJoin(item: SceneSymbolExt): boolean {
+  const shape = symbolShape(item);
+  if (!hasSdf(shape) || !strokeWidthOf(item)) {
+    return false;
+  }
+  const { style, miterLimit } = joinStyleOf(item);
+  return style === 'miter' && sdfMiter(shape) > miterLimit;
+}
 const symbolSize = (item: SceneSymbolExt): number => item.size ?? 64;
 
 /**
@@ -286,10 +283,9 @@ function drawSymbolOutline(
 }
 
 function drawShapeGroup(
-  device: GPUDevice,
   ctx: GPUVegaCanvasContext,
   res: SymbolResources,
-  uniformBuffer: GPUBuffer,
+  bindGroup: GPUBindGroup,
   blend: string,
   group: SceneSymbolExt[],
 ): void {
@@ -300,7 +296,6 @@ function drawShapeGroup(
   // A shape with no distance function is triangulated, and this used to draw it
   // through the one pipeline whatever the item asked for, so it never blended.
   const pipeline = res.shapePipelineFor(blend);
-  const bindGroup = uniformBindGroup(ctx, device, `${drawName}Shape`, pipeline, uniformBuffer);
   const geom = getShapeGeometry(res, ctx, key, shape, size, first.strokeWidth ?? 1);
 
   if (geom.fill && geom.fillCount > 0) {
