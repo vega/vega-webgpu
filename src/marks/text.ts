@@ -57,7 +57,7 @@ function getResources(device: GPUDevice, ctx: GPUVegaCanvasContext, vb: Bounds):
     const vertexManager = new VertexBufferManager([], LABEL_LAYOUT);
     // a blend is baked into the pipeline state, so each mode needs its own
     const pipelineFor = blendPipelines(ctx, device, `${drawName}`, drawName, vertexManager);
-    const atlas = new TextAtlas(device, texture => ctx._renderer.deferDestroy(texture));
+    const atlas = new TextAtlas(device, frameBuffers(ctx, device));
     const scratch = document.createElement('canvas');
     const scratchCtx = scratch.getContext('2d') as CanvasRenderingContext2D;
     return {

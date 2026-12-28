@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { harnessUrl, waitForRender } from './drive.js';
 
 interface TestRenderer {
-  wgOptions?: { offscreen: boolean };
+  wgOptions?: { offscreen: boolean; shareDevice: boolean };
   render(scene: unknown): unknown;
   renderAsync(scene: unknown): Promise<unknown>;
   frame(): unknown;
@@ -20,6 +20,9 @@ interface TestView {
   _renderer: TestRenderer;
 }
 
+/** Renderers with a device of their own, the one finalize() destroys. */
+const url = harnessUrl('spec', 'bar', 'webgpu', '&shareDevice=0');
+
 /**
  * finalize() can come while a frame waits for its device, a resize handler and
  * a teardown in one callback for example. The frame has to give up there. On
@@ -28,7 +31,7 @@ interface TestView {
  */
 test('a frame waiting for its device stops at finalize', async ({ page }) => {
   test.setTimeout(120_000);
-  await page.goto(harnessUrl('spec', 'bar'));
+  await page.goto(url);
   await waitForRender(page);
   const out = await page.evaluate(async () => {
     const counts = { buffers: 0, devices: 0, destroyed: 0 };
@@ -80,6 +83,7 @@ test('a frame waiting for its device stops at finalize', async ({ page }) => {
     const fresh = view._renderer;
     if (fresh.wgOptions) {
       fresh.wgOptions.offscreen = true;
+      fresh.wgOptions.shareDevice = false;
     }
     const requestAdapter = GPU.prototype.requestAdapter;
     GPU.prototype.requestAdapter = function (...a: unknown[]) {
@@ -114,7 +118,7 @@ test('a frame waiting for its device stops at finalize', async ({ page }) => {
  */
 test('nothing draws after finalize until the renderer is initialized again', async ({ page }) => {
   test.setTimeout(120_000);
-  await page.goto(harnessUrl('spec', 'bar'));
+  await page.goto(url);
   await waitForRender(page);
   const out = await page.evaluate(async () => {
     const counts = { buffers: 0, devices: 0, submits: 0 };

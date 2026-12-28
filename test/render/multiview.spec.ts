@@ -10,7 +10,7 @@ interface Shot {
 }
 
 /**
- * Several views on one page, each with its own canvas, renderer and device.
+ * Several views on one page, each with its own canvas and renderer.
  * Mark resources, pipelines and the geometry caches all hang off the canvas
  * context, so one view leaking into another shows up as a blank or wrong chart.
  */

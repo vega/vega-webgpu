@@ -126,8 +126,14 @@ import 'vega-webgpu';</code></pre>
           can also have <code>navigator.gpu</code> and no adapter, a blocklisted GPU for instance, and then nothing is
           drawn. To fall back there too, pick the renderer from the adapter:
         </p>
-        <pre><code>const renderer = (await navigator.gpu?.requestAdapter()) ? 'webgpu' : 'canvas';
+        <pre><code>const renderer = (await vegaWebGPURenderer.webgpuAvailable()) ? 'webgpu' : 'canvas';
 new vega.View(vega.parse(spec), { renderer, container: '#vis' }).runAsync();</code></pre>
+        <p>
+          It asks for no device. The WebGPU views on a page share one, so a view that is built again in its container
+          draws on its first frame. <code>sharedDevice()</code> asks for it before the first view, so that one does not
+          wait either, and gives it, or <code>null</code> when there is no WebGPU or no adapter. With npm both come from
+          <code>import { webgpuAvailable, sharedDevice } from 'vega-webgpu'</code>.
+        </p>
       </section>
 
       <section id="config">
@@ -191,11 +197,22 @@ view._renderer.wgOptions.debugLog = true;</code></pre>
                 <td>1.0.0</td>
               </tr>
               <tr>
+                <td><code>shareDevice</code></td>
+                <td>
+                  Draw with the GPU device the views on the page share. When <code>false</code> the renderer asks for a
+                  device of its own and destroys it in <code>finalize()</code>, and losing that device only hits this
+                  view.
+                </td>
+                <td><code>true</code></td>
+                <td>2.1.0</td>
+              </tr>
+              <tr>
                 <td><code>offscreen</code></td>
                 <td>
                   Render into a texture the renderer owns and never touch the canvas swapchain. For a headless runner
-                  with no compositor, where acquiring the swapchain destroys the device. The canvas stays blank, so the
-                  frame is only reachable through <code>captureFrame()</code>.
+                  with no compositor, where acquiring the swapchain destroys the device. With a shared device that hits
+                  every view on the page. The canvas stays blank, so the frame is only reachable through
+                  <code>captureFrame()</code>.
                 </td>
                 <td><code>false</code></td>
                 <td>2.0.0</td>

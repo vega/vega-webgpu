@@ -1,3 +1,4 @@
+import type { FrameBuffers } from './bufferManager.js';
 import type { GlyphMetrics } from './textTexture.js';
 import { imageTexture, uploadImage } from './webgpu.js';
 
@@ -22,6 +23,7 @@ const MAX_SIZE = 2048;
  * Slots survive across frames. Growing or clearing mints a new texture, and the
  * one it replaces stays alive until the frame is submitted, so only the batch
  * currently being packed (which shares one bind group) has to be protected.
+ * The renderer's pool keeps the texture and frees the one it replaces.
  */
 export class TextAtlas {
   private readonly _max: number;
@@ -38,10 +40,9 @@ export class TextAtlas {
   private _batchArea = 0;
   private _lastBatchArea = 0;
 
-  /** `release` takes a texture the atlas replaced, which a queued draw may still hold. */
   constructor(
     private readonly _device: GPUDevice,
-    private readonly _release: (texture: GPUTexture) => void,
+    private readonly _pool: FrameBuffers,
   ) {
     this._max = Math.min(MAX_SIZE, _device.limits.maxTextureDimension2D);
     this._canvas = document.createElement('canvas');
@@ -141,7 +142,8 @@ export class TextAtlas {
       this._c2d.clearRect(0, 0, size, size);
     }
     if (!first) {
-      this._release(this._texture);
+      // a draw queued this frame may still read it
+      this._pool.hold(this._texture);
     }
     this._slots.clear();
     this._shelfY = 0;
@@ -149,7 +151,7 @@ export class TextAtlas {
     this._cursorX = 0;
     this._dirty = null;
     this._spilled = false;
-    this._texture = imageTexture(this._device, 'Text Atlas', size, size);
+    this._texture = this._pool.keep(imageTexture(this._device, 'Text Atlas', size, size));
   }
 
   private _markDirty(x0: number, y0: number, x1: number, y1: number): void {

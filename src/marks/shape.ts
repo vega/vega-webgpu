@@ -266,6 +266,7 @@ function outlineBuffer(pool: FrameBuffers, state: OutlineState, outlines: Outlin
       size: capacity,
       usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
     });
+    pool.keep(state.buffer);
     state.capacity = capacity;
   }
   device.queue.writeBuffer(state.buffer, 0, bytes, 0, bytes.byteLength);

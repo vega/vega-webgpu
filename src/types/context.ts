@@ -85,6 +85,8 @@ export interface GPUVegaOptions {
    * which is softer but skips the redraw and cannot grow past the texture cap.
    */
   redrawOnZoom: boolean;
+  /** Draw with the page's GPU device. Off, the view asks for its own, which finalize() destroys. */
+  shareDevice: boolean;
 }
 
 /** A scenegraph mark node as passed to mark draw functions. */

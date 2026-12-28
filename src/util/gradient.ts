@@ -78,6 +78,7 @@ function getStopRamp(res: GradientResources, gradient: SceneGradient): GPUTextur
     format: 'rgba8unorm',
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
   });
+  res.pool.keep(texture);
   res.device.queue.writeTexture({ texture }, data, { bytesPerRow: RAMP_SIZE * 4 }, [RAMP_SIZE, 1, 1]);
 
   res.ramps.set(key, texture);

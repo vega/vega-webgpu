@@ -11,14 +11,14 @@ interface TestRenderer {
 }
 
 /**
- * A capture whose frame fails takes the frame again on a new device. The
- * device it gives up can be perfectly fine, a mark that threw for example, so
- * it has to be destroyed, or it keeps what the frame pool and the caches held.
- * That is no loss of the device, so it is not reported as one.
+ * A capture whose frame fails takes the frame again on a new device, when the
+ * view has one of its own. The device it gives up can be perfectly fine, a mark
+ * that threw for example, so it has to be destroyed, since nothing draws with it
+ * any more. That is no loss of the device, so it is not reported as one.
  */
 test('a capture retry destroys the device it gives up', async ({ page }) => {
   test.setTimeout(120_000);
-  await page.goto(harnessUrl('spec', 'bar'));
+  await page.goto(harnessUrl('spec', 'bar', 'webgpu', '&shareDevice=0'));
   await waitForRender(page);
   const out = await page.evaluate(async () => {
     const counts = { devices: 0, destroyed: 0 };

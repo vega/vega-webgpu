@@ -52,8 +52,12 @@ import 'vega-webgpu';
 Without `navigator.gpu`, `'webgpu'` draws with the canvas renderer and warns. A browser can also have `navigator.gpu` and no adapter, a blocklisted GPU for instance, and then nothing is drawn. To fall back there too, pick the renderer from the adapter:
 
 ```js
-const renderer = (await navigator.gpu?.requestAdapter()) ? 'webgpu' : 'canvas';
+import { webgpuAvailable } from 'vega-webgpu';
+
+const renderer = (await webgpuAvailable()) ? 'webgpu' : 'canvas';
 ```
+
+It asks for no device. The WebGPU views on a page share one, so a view that is built again in its container draws on its first frame. `sharedDevice()` asks for it before the first view, so that one does not wait either, and gives it, or `null` when there is no WebGPU or no adapter. From the script tag both are on `vegaWebGPURenderer`.
 
 ## Options
 
@@ -70,7 +74,8 @@ view._renderer.wgOptions.debugLog = true;
 | `renderLock` | While a frame is in flight, keep only the latest render call and run it next. | `true` |
 | `cacheShapes` | Keep triangulated geometry between frames. | `true` |
 | `canvasTextDrift` | Place each label where the canvas renderer would, which can be a row off on a half pixel baseline. Only for matching a canvas view side by side. | `false` |
-| `offscreen` | Draw into a texture the renderer owns and leave the canvas blank, for a headless runner with no compositor. Read the frame with `captureFrame()`. | `false` |
+| `shareDevice` | Draw with the GPU device the views on the page share. When `false` the renderer asks for a device of its own and destroys it in `finalize()`, and losing that device only hits this view. | `true` |
+| `offscreen` | Draw into a texture the renderer owns and leave the canvas blank, for a headless runner with no compositor, where drawing into the canvas loses the device. With a shared device that hits every view on the page. Read the frame with `captureFrame()`. | `false` |
 | `debugLog` | Log per-frame timings to the console. | `false` |
 
 `renderBatch` and `simpleLine` were removed in 2.0.0.

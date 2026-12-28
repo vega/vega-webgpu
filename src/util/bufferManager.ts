@@ -31,12 +31,48 @@ export class FrameBuffers {
   private taken: GPUBuffer[] = [];
   private free = new Map<string, GPUBuffer[]>();
   private held = new Set<HeldBuffers<{ buffer: GPUBuffer }>>();
+  /** What lasts across frames, for dispose(). Weak, so what a mark replaces or drops can still be collected. */
+  private kept = new Set<WeakRef<Resource>>();
+  private collected = new FinalizationRegistry<WeakRef<Resource>>(ref => this.kept.delete(ref));
 
   constructor(readonly device: GPUDevice) {}
 
   hold<T extends Resource>(resource: T): T {
     this.current.push(resource);
     return resource;
+  }
+
+  /** Tracks a resource that lasts across frames, for dispose(). */
+  keep<T extends Resource>(resource: T): T {
+    const ref = new WeakRef<Resource>(resource);
+    this.kept.add(ref);
+    this.collected.register(resource, ref);
+    return resource;
+  }
+
+  /**
+   * Destroys everything, since the device may outlive the renderer. Only
+   * between frames, so no queued draw still reads any of it. Destroying one
+   * that `hold` already let go of again is harmless.
+   */
+  dispose(): void {
+    for (const ref of this.kept) {
+      ref.deref()?.destroy();
+    }
+    for (const resource of [...this.previous, ...this.current, ...this.taken]) {
+      resource.destroy();
+    }
+    for (const unused of this.free.values()) {
+      for (const buffer of unused) {
+        buffer.destroy();
+      }
+    }
+    this.kept.clear();
+    this.previous = [];
+    this.current = [];
+    this.taken = [];
+    this.free.clear();
+    this.held.clear();
   }
 
   /** Sweeps the cache at the end of every frame until it is empty. */
@@ -168,7 +204,7 @@ export function frameBuffers(ctx: GPUVegaCanvasContext, device: GPUDevice): Fram
  * create then throws "size (32) is too large for the implementation".
  *
  * `lasting` keeps the buffer out of the frame pool, for the few that are held
- * across frames rather than written again.
+ * across frames rather than written again. The pool still tracks it for dispose().
  */
 export function uploadBuffer(
   pool: FrameBuffers,
@@ -179,7 +215,7 @@ export function uploadBuffer(
 ): GPUBuffer {
   const device = pool.device;
   const size = (data.byteLength + 3) & ~3;
-  const buffer = lasting ? device.createBuffer({ label, size, usage }) : pool.take(label, size, usage);
+  const buffer = lasting ? pool.keep(device.createBuffer({ label, size, usage })) : pool.take(label, size, usage);
   const bytes = new Uint8Array(data.buffer as ArrayBuffer, data.byteOffset, data.byteLength);
   // writeBuffer copies whole words, so an unaligned tail needs padding
   let src = bytes;
