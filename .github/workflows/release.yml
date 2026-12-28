@@ -20,12 +20,13 @@ jobs:
       id-token: write
       # to start pages.yml, see the last step
       actions: write
+    # Pinned to a commit, since this job's OIDC token is what npm trusts.
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -55,20 +56,26 @@ jobs:
 
       - run: npm run build
 
+      # gh is on the runner, so no code from outside runs in a job that can publish to npm
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          name: v${{ steps.meta.outputs.version }}
-          body: |
-            ${{ steps.meta.outputs.notes }}
-
-            [Render gallery for this release](${{ steps.meta.outputs.gallery }}), every case as this version drew it.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.meta.outputs.version }}
+          NOTES: ${{ steps.meta.outputs.notes }}
+          GALLERY: ${{ steps.meta.outputs.gallery }}
+        run: |
+          printf '%s\n\n[Render gallery for this release](%s), every case as this version drew it.\n' "$NOTES" "$GALLERY" > "$RUNNER_TEMP/notes.md"
+          files=(build/vega-webgpu-renderer.js build/vega-webgpu-renderer.min.js build/vega-webgpu-renderer.module.js)
+          # a re-run finds the release of the run before
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
+            gh release upload "$TAG" "${files[@]}" --clobber
+            exit 0
+          fi
           # a version with a suffix is an rc, and must not read as the latest stable
-          prerelease: ${{ contains(steps.meta.outputs.version, '-') }}
-          files: |
-            build/vega-webgpu-renderer.js
-            build/vega-webgpu-renderer.min.js
-            build/vega-webgpu-renderer.module.js
+          prerelease=()
+          case "$TAG" in *-*) prerelease=(--prerelease) ;; esac
+          gh release create "$TAG" "${files[@]}" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" "${prerelease[@]}"
 
       # npmjs.com trusts this workflow file as the package's publisher, so npm
       # exchanges the job's OIDC token (id-token: write above) for a one-time
