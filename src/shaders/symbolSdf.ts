@@ -89,6 +89,14 @@ export function hasSdf(shape: string): boolean {
 }
 
 /**
+ * The miter ratio of the shape's sharpest vertex. The distance function always
+ * draws that vertex mitered, so a limit below this has to bevel it elsewhere.
+ */
+export function sdfMiter(shape: string): number {
+  return SHAPE_SDF[shape]?.miter ?? 0;
+}
+
+/**
  * One shader per shape rather than one shader switching on a shape id, so the
  * fragment stays branchless.
  */
