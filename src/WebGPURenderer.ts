@@ -645,7 +645,8 @@ export default class WebGPURenderer extends Renderer {
     const capture = this._capture;
     this._capture = null;
     capture?.resolve({ width, height, data: new Uint8Array(0) });
-    this._finishFrame();
+    // nothing drew, so what the view holds does not age
+    this._finishFrame(false);
     return true;
   }
 
@@ -819,13 +820,13 @@ export default class WebGPURenderer extends Renderer {
    * Every exit from a frame (completion, early return, or failure) must come
    * through here, or `_isRendering` stays stuck and awaiting callers never wake.
    */
-  private _finishFrame(): void {
+  private _finishFrame(drew = true): void {
     this._isRendering = false;
 
     // The frame is submitted, so the buffers its draws used can go. An
     // implementation keeps a destroyed buffer alive until the commands
     // referencing it have run.
-    if (this._device && this._ctx) {
+    if (drew && this._device && this._ctx) {
       frameBuffers(this._ctx, this._device).release();
     }
 
