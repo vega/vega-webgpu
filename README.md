@@ -79,48 +79,13 @@ view._renderer.wgOptions.debugLog = true;
 
 All twelve Vega mark types are drawn, with gradient fills and strokes, dashes, caps, joins and every blend mode. The [project page](https://vega.github.io/vega-webgpu/#features) has the per-mark table and the known differences from canvas. Open work is in the [issues](https://github.com/vega/vega-webgpu/issues).
 
-## Development
+## Contributing
 
-```bash
-npm install
-npm run build      # bundles and type declarations into build/
-npm run serve      # the repo at http://localhost:5500
-npm run dev        # rollup in watch mode
-npm run typecheck
-npm run lint
-```
-
-Then open `http://localhost:5500/test/?spec=bar&renderer=webgpu&version=dev` to run the local build against any spec in `test/specs-valid`.
-
-`npm install` also sets up a pre-commit hook. It runs `eslint --fix` and prettier on the staged files that `npm run lint` and `npm run format` cover.
-
-To add a spec, drop a `.vg.json` into `test/specs-valid` and build, which regenerates the list the demo page and the suite read. A test fails if that list falls behind the directory. Name a spec in an optional `test/specs-ignore.json` to keep it out of the demo page's picker.
-
-To add a scenegraph fixture, drop a JSON file into `test/render/scenes`: `{ "description", "width", "height", "origin", "scene" }`, where `scene` is what `vega.sceneToJSON` produces. A fixture skips the View, the dataflow and the layout, so a failure there is in the mark code.
-
-### Render tests
-
-`npm test` draws every spec in `test/specs-valid` and every scenegraph fixture in `test/render/scenes` with both renderers in headless Chromium (WebGPU on SwiftShader), and compares the two. Canvas is the reference, so there are no stored baselines. A known difference carries its own budget in `test/render/specs.ts` or `test/render/scenes.ts`. The suite loads the built bundle, so build first.
-
-```bash
-npx playwright install chromium --no-shell   # once
-npm run build
-npm test
-npx playwright test -g bar                   # one spec by name
-npm run test:report                          # the last run's HTML report
-npm run gallery:record                       # write every case to test/render/output
-npm run gallery                              # and browse them
-```
-
-If Playwright's Chromium does not run on your machine, set `PLAYWRIGHT_BROWSER_PATH` to any Chromium-based browser.
+Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has the setup, where things are, the principles and code style, the checks to run and what a pull request needs. What the render tests measure and what they let through is in [test/render/README.md](test/render/README.md). Agents start at [AGENTS.md](AGENTS.md).
 
 ## Releasing
 
 `npm run release -- <version>` bumps the version, runs the checks and puts the release up as a pull request. Once that is merged, `npm run release:tag` tags it, and the tag starts the workflow that creates the GitHub release and publishes to npm. See [Release.md](Release.md).
-
-## Contributing
-
-Contributions are welcome. Please make sure `npm run typecheck`, `npm run lint` and `npm test` pass. PRs are squash merged, so the PR title becomes the commit and has to be a [conventional commit](https://www.conventionalcommits.org/), like `fix: ...` or `feat: ...`.
 
 ## License
 
