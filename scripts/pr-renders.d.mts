@@ -78,6 +78,7 @@ export function readRunDir(
 ): (Run & { sha: string | null; dpr: number; png(name: string): Uint8Array }) | null;
 export function verdict(before: Partial<Case>, after: Partial<Case>): Row['verdict'];
 export function compareRuns(main: Run, pr: Run): Comparison;
+export function nothingDiffers(cmp: Comparison): boolean;
 export function caseLabel(c: Case, cases: Map<string, Case>): string;
 export function findCase(cases: Map<string, Case>, name: string): Case | null;
 export function nearCases(cases: Map<string, Case>, name: string): string[];

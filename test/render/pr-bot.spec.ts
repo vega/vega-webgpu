@@ -13,6 +13,7 @@ import {
   findCase,
   keptPictures,
   limitMark,
+  nothingDiffers,
   parsePicture,
   pictureBudget,
   pictureCommand,
@@ -260,6 +261,20 @@ test('a gallery that no longer has the commit says what it compared with instead
   });
   expect(text).toContain('does not keep main at abcdef0, so this compares with the newest run it has, 85a5da8');
   expect(text).toContain('No case looks different in webgpu than on main, out of 1.');
+});
+
+test('only a pull request that changes nothing at all goes without a new comment', () => {
+  const rows = () => [row('bar', 'spec', 10), row('stroke-joins', 'fixture', 12)];
+  const main = run(rows());
+  expect(nothingDiffers(compareRuns(main, run(rows())))).toBe(true);
+  const differs = [
+    run(rows(), { 'bar-webgpu.png': 'moved' }),
+    // canvas moving on its own, as a dependency bump can, is still worth a comment
+    run(rows(), { 'bar-canvas.png': 'vega' }),
+    run([...rows(), row('new', 'spec', 1)]),
+    run(rows().slice(0, 1)),
+  ];
+  expect(differs.map(pr => nothingDiffers(compareRuns(main, pr)))).toEqual([false, false, false, false]);
 });
 
 test('a manifest from a pull request cannot put markdown into the comment', () => {

@@ -197,6 +197,17 @@ export function compareRuns(main, pr) {
   };
 }
 
+/**
+ * Whether a comparison found nothing to show: no case drew differently in
+ * webgpu or in canvas, and none is new or gone. Such a comment only updates
+ * one an earlier push left, so it never shows old numbers, and is not posted
+ * on its own. The title of a pull request does not say this, a dependency
+ * bump can move canvas.
+ */
+export function nothingDiffers(cmp) {
+  return !cmp.changed.length && !cmp.canvasOnly.length && !cmp.added.length && !cmp.removed.length;
+}
+
 /** The name a command takes for a case: its name, or its file where a spec and a fixture share the name. */
 export function caseLabel(c, cases) {
   let shared = 0;

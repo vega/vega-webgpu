@@ -4,7 +4,9 @@ name: Renders on a PR
 # pull request drew differently in webgpu than main, from the images CI
 # uploaded and the runs the gallery keeps. The renderer draws the same bytes
 # every time, so a png hash that differs from main's is a case that changed,
-# and nothing has to be built twice.
+# and nothing has to be built twice. When nothing differs, no comment is
+# posted, but one an earlier push left is still updated, so it never shows
+# old numbers.
 #
 # workflow_run runs this file as it is on main, with main's token, also for a
 # pull request from a fork. So the pull request's code is never checked out
