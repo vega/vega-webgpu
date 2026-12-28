@@ -86,9 +86,8 @@ export class BoxPainter {
     device: GPUDevice,
     private readonly res: RectResources,
   ) {
-    const uniformBuffer = res.bufferManager.createUniformBuffer();
-    this.fill = targetOf(ctx, device, res.name, res, res.bufferManager, uniformBuffer);
-    this.outline = targetOf(ctx, device, res.outline.name, res.outline, res.bufferManager, uniformBuffer);
+    this.fill = targetOf(ctx, device, res.name, res, res.bufferManager);
+    this.outline = targetOf(ctx, device, res.outline.name, res.outline, res.bufferManager);
     this.run = new DrawRun(ctx._opaqueBackdrop, (boxes, blend) => this.enqueue(boxes, null, blend));
   }
 
