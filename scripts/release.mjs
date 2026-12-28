@@ -1,10 +1,10 @@
 /**
- * Cuts a release in two steps. See Release.md, or run `npm run release -- --help`.
+ * Puts a release up as a pull request. See Release.md, or run `npm run release -- --help`.
  *
  * The point of this script is that a tag is never the first thing that finds a
  * mistake. It bumps package.json for you, refuses to go on until releases.json
  * describes the version, runs the suite, and puts all of it up as a pull
- * request. The tag only comes once that pull request is merged.
+ * request. Once that pull request is merged, release.yml tags it and publishes.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -19,15 +19,18 @@ const HELP = `
   npm run release [-- <version>] [options]
   npm run release:tag [-- <version>]
 
-  Cuts a release in two steps.
+  Puts a release up as a pull request.
 
   npm run release bumps package.json, checks the notes, runs the suite and
   writes the version's page and table row. It commits that to a release-v<version>
   branch, pushes it and prints the link to open the pull request.
 
-  npm run release:tag tags the merged release commit on main and pushes the tag.
-  The workflow the tag starts builds the bundles, creates the GitHub release and
-  publishes to npm.
+  Once that pull request is merged and the run is approved in the release
+  environment, release.yml tags the merged commit, builds the bundles, creates
+  the GitHub release and publishes to npm.
+
+  npm run release:tag tags the merged release commit by hand and pushes the tag,
+  which starts the same workflow. Only for when release.yml could not tag it.
 
   <version>        2.1.0 or 2.1.0-rc1. Defaults to the version in package.json,
                    and for release:tag to the one on main.
@@ -273,9 +276,10 @@ console.log(
     '',
     `    ${repoUrl}/compare/main...${branch}?expand=1&title=${encodeURIComponent(title)}`,
     '',
-    '  Once it is merged, tag it:',
+    '  Once it is merged, .github/workflows/release.yml tags it, creates the GitHub',
+    '  release and publishes to npm:',
     '',
-    '    npm run release:tag',
+    '    gh run watch',
     '',
   ].join('\n'),
 );
