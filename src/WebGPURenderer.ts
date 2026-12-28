@@ -7,9 +7,15 @@ import { Color } from './util/color.js';
 import { GpuTimer } from './util/gpuTimer.js';
 import { RenderQueue, type FrameTargets } from './util/renderQueue.js';
 import resize, { pixelRatio } from './util/resize.js';
-import { bufferPool } from './util/bufferManager.js';
+import { bufferPool, forgetPool } from './util/bufferManager.js';
 import { LruMap } from './util/lru.js';
-import { adapterOptions, defaultSampleCount, normalizeSampleCount, preferredColorFormat, viewOf } from './util/webgpu.js';
+import {
+  adapterOptions,
+  defaultSampleCount,
+  normalizeSampleCount,
+  preferredColorFormat,
+  viewOf,
+} from './util/webgpu.js';
 
 const viewBounds = (origin: readonly [number, number], width: number, height: number) =>
   new Bounds().set(0, 0, width, height).translate(-origin[0], -origin[1]);
@@ -84,6 +90,8 @@ export default class WebGPURenderer extends Renderer {
 
   /** Reason the GPU device was lost, if it ever was. Set for every reason. */
   deviceLostReason: string | null = null;
+  /** Devices a capture retry destroyed, so their loss is not reported as one. */
+  private _retired = new WeakSet<GPUDevice>();
   /** Set to an object to accumulate per-mark draw time. Diagnostic only. */
   markTimings: Record<string, number> | null = null;
   /** Number of GPU devices this renderer has created. */
@@ -127,6 +135,9 @@ export default class WebGPURenderer extends Renderer {
   ): this {
     // re-initializing this renderer, or taking the element off another one
     this._releaseGpu();
+    // vega initializes the same renderer again when its view moves to a new
+    // element, and one finalized before draws again from here
+    this._finalized = false;
     if (el) {
       const held = holders.get(el);
       if (held && held !== this) {
@@ -340,6 +351,9 @@ export default class WebGPURenderer extends Renderer {
    * compares the device it was made on, so it rebuilds on the next one itself.
    */
   private _dropDevice(): void {
+    if (this._device) {
+      forgetPool(this._device);
+    }
     this._device = null;
     this._gpuTimer = null;
     this._clipMasks = [];
@@ -348,6 +362,7 @@ export default class WebGPURenderer extends Renderer {
       this._ctx._shaderCache = {};
       this._ctx._pipelineCache = {};
       this._ctx._markCache = {};
+      this._ctx._drawState = undefined;
     }
   }
 
@@ -358,6 +373,10 @@ export default class WebGPURenderer extends Renderer {
    */
   private _handleDeviceLoss(device: GPUDevice): void {
     device.lost.then(info => {
+      // a capture retry destroyed it, which is no loss of the browser's
+      if (info.reason === 'destroyed' && this._retired.has(device)) {
+        return;
+      }
       this.deviceLostReason = `${info.reason}: ${info.message}`;
       if (this._device !== device) {
         return; // already replaced
@@ -448,8 +467,9 @@ export default class WebGPURenderer extends Renderer {
    * Releases the GPU device and everything built on it.
    *
    * vega's own View.finalize does not reach the renderer, so a page that
-   * creates and discards views leaks a device each time. Nothing recreates one
-   * after this, so call it when the view is going away for good.
+   * creates and discards views leaks a device each time. After this the
+   * renderer draws nothing and asks for no device until it is initialized
+   * again, so call it when the view is going away for good.
    */
   finalize(): void {
     this._finalized = true;
@@ -486,11 +506,20 @@ export default class WebGPURenderer extends Renderer {
 
   private async _frame(scene: GPUVegaScene, markTypes?: string[], settle?: boolean): Promise<void> {
     const tFrameStart = performance.now();
+    // a render, a frame() or a capture would each ask for a new device here
+    if (this._finalized) {
+      this._leaveFrame(true);
+      return;
+    }
     // ahead of the device, since configuring the context checks the canvas size too
     if (this._skipEmptyFrame()) {
       return;
     }
     const { device, ctx } = await this._reinit();
+    if (device !== this._device || this._finalized) {
+      this._leaveFrame(this._finalized);
+      return;
+    }
 
     this._applySampleCount(ctx);
     this._queue.startFrame((blendMode, clip) => blendCompositeElement(ctx, device, blendMode, clip));
@@ -604,6 +633,35 @@ export default class WebGPURenderer extends Renderer {
     return true;
   }
 
+  /**
+   * Leaves a frame whose device went while it waited for one, through
+   * finalize(), a new canvas, a loss or a capture retry. Drawing on would fill
+   * the caches that let go of that device again, on a device that is gone.
+   *
+   * After finalize() nothing draws again. A frame that starts after it, and a
+   * first device that only arrived after it, go here. Otherwise whatever
+   * dropped the device decides about the next frame, and a waiting capture,
+   * which can be a capture retry's, is left to it. If no frame is coming, one
+   * is drawn for the capture.
+   */
+  private _leaveFrame(finalized: boolean): void {
+    this._offFrame = false;
+    if (finalized) {
+      this._releaseGpu();
+      // queued before finalize(), but drawing it now would take a new device
+      this._pendingRender = null;
+      const capture = this._capture;
+      this._capture = null;
+      capture?.reject(new Error('[vega-webgpu] The renderer was finalized before the frame was drawn.'));
+      this._finishFrame();
+      return;
+    }
+    this._finishFrame();
+    if (this._capture && !this._isRendering) {
+      this.frame(true);
+    }
+  }
+
   private _endFrame(t1: number, t2: number): void {
     if (this.wgOptions.debugLog === true) {
       const t3 = performance.now();
@@ -625,11 +683,20 @@ export default class WebGPURenderer extends Renderer {
   async captureFrame(timeoutMs = CAPTURE_TIMEOUT_MS): Promise<{ width: number; height: number; data: Uint8Array }> {
     try {
       return await this._captureOnce(timeoutMs);
-    } catch {
+    } catch (err) {
+      // a retry would take a new device for a renderer that is going away
+      if (this._finalized) {
+        throw err;
+      }
       // A device that goes away mid-capture takes its readback buffer with it,
       // and mapAsync then rejects with the instance already gone. Rebuild and
-      // take the frame again, letting a second failure through.
-      this._dropDevice();
+      // take the frame again, letting a second failure through. A device that
+      // was still fine goes too, or it would keep what the pool and the caches
+      // held for as long as it is not collected.
+      if (this._device) {
+        this._retired.add(this._device);
+      }
+      this._releaseGpu();
       return await this._captureOnce(timeoutMs);
     }
   }
