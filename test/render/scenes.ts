@@ -25,18 +25,7 @@ export const renderScenes: string[] = readdirSync(scenesDir)
 export const SCENE_CHECK_DEFAULT = 0.002;
 
 /** Per-fixture budgets. `null` skips the comparison. */
-export const sceneCheckOverrides: Record<string, number | null> = {
-  // A dash walked around a scaled curve, where the phase differs the way it
-  // does on group-corner-dash. The same four paths undashed are
-  // path-transforms and read 0.011% and 0.031%, so the exemption covers the
-  // dash and nothing else. Interiors are exact at both ratios (flat 0.00) and
-  // the worst block is 44.8 against a default of 70. The third path is not
-  // rotated here, since vega culls a rotated dashed path from its bounds.
-  'path-transforms-dashed': 0.005, // 0.198% at dpr 1, 0.332% at dpr 2
-  // Six dashed and capped borders on a corner radius, which is where the dash
-  // phase around a curve differs. group-corner-dash carries the same cause.
-  'group-variants': 0.004, // 0.230% at dpr 1, 0.019% at dpr 2
-};
+export const sceneCheckOverrides: Record<string, number | null> = {};
 
 /**
  * Mean channel error allowed over the inked pixels of a fixture. The worst pixel
