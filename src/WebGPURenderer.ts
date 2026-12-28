@@ -311,8 +311,7 @@ export default class WebGPURenderer extends Renderer {
 
   private async _reinit(): Promise<{ device: GPUDevice; ctx: GPUVegaCanvasContext }> {
     let device = this._device;
-    const ctx = this._ctx;
-    if (!ctx) {
+    if (!this._ctx) {
       throw new Error('[vega-webgpu] Renderer is not initialized.');
     }
     if (!device) {
@@ -335,14 +334,15 @@ export default class WebGPURenderer extends Renderer {
       this.deviceGeneration++;
       this._handleDeviceLoss(device);
 
-      ctx.configure({
+      // read after the wait, since initialize() may have replaced the canvas
+      this._ctx.configure({
         device,
         format: preferredColorFormat(),
         usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
         alphaMode: 'premultiplied',
       });
     }
-    return { device, ctx };
+    return { device, ctx: this._ctx };
   }
 
   /**
