@@ -2,7 +2,7 @@ import type { Bounds } from 'vega-scenegraph';
 import type { GPUVegaCanvasContext, GPUVegaScene } from '../types/context.js';
 import type { SceneImageItem, SceneImageSource } from '../types/scene.js';
 import { quadVertex } from '../util/arrays.js';
-import { BufferManager } from '../util/bufferManager.js';
+import { BufferManager, frameBuffers } from '../util/bufferManager.js';
 import { VertexBufferManager } from '../util/vertexManager.js';
 import { blendKey } from '../util/blend.js';
 import { imageTexture, textureBindGroup, uploadImage, viewOf } from '../util/webgpu.js';
@@ -31,7 +31,7 @@ interface ImageResources {
 
 function getResources(device: GPUDevice, ctx: GPUVegaCanvasContext, vb: Bounds): ImageResources {
   return getMarkResources(ctx, 'image', device, vb, () => {
-    const bufferManager = new BufferManager(device, drawName);
+    const bufferManager = new BufferManager(frameBuffers(ctx, device), drawName);
     const vertexManager = new VertexBufferManager(
       ['float32x2'], // position
       ['float32x2', 'float32x2', 'float32'], // origin, size, opacity

@@ -1,4 +1,4 @@
-import { bufferPool, HeldBuffers, uploadBuffer } from './bufferManager.js';
+import { HeldBuffers, uploadBuffer, type FrameBuffers } from './bufferManager.js';
 import { createUniformBindGroup } from './webgpu.js';
 
 /**
@@ -29,7 +29,7 @@ export interface ClipRound {
  * The uniform block the marks draw with, as it stands for the mark being drawn,
  * and the group 0 bind groups made from it.
  *
- * One per context and device. getMarkResources sets it before every mark draws,
+ * One per renderer and device. getMarkResources sets it before every mark draws,
  * and a draw takes `bindGroup` where it used to make a uniform buffer and a bind
  * group of its own. The buffers are kept by their values and the bind groups by
  * buffer and clip mask, so a frame that draws what the last one drew makes
@@ -51,10 +51,12 @@ export class DrawState {
   /** The values as the cache keys them, until a setter changes one. */
   private key: string | null = null;
   private readonly held: HeldBuffers<HeldUniforms>;
+  readonly device: GPUDevice;
 
-  constructor(readonly device: GPUDevice) {
+  constructor(private readonly pool: FrameBuffers) {
+    this.device = pool.device;
     this.values[DPI] = 1;
-    this.held = new HeldBuffers(bufferPool(device));
+    this.held = new HeldBuffers(pool);
   }
 
   /** The group 0 bind group for the uniforms as they stand and the clip mask in force. */
@@ -64,7 +66,7 @@ export class DrawState {
     if (!held) {
       held = {
         buffer: uploadBuffer(
-          this.device,
+          this.pool,
           'Uniforms',
           this.values,
           GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,

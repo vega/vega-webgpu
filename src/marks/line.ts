@@ -1,7 +1,7 @@
 import type { Bounds } from 'vega-scenegraph';
 import type { GPUVegaCanvasContext, GPUVegaScene } from '../types/context.js';
 import type { SceneLinePoint } from '../types/scene.js';
-import { BufferManager } from '../util/bufferManager.js';
+import { BufferManager, frameBuffers } from '../util/bufferManager.js';
 import { blendKey } from '../util/blend.js';
 import { Color } from '../util/color.js';
 import { FloatBlocks } from '../util/floatBlocks.js';
@@ -76,7 +76,7 @@ type CurveKind = keyof typeof CURVES;
 
 function getResources(device: GPUDevice, ctx: GPUVegaCanvasContext, vb: Bounds): LineResources {
   return getMarkResources(ctx, 'line', device, vb, () => {
-    const bufferManager = new BufferManager(device, drawName);
+    const bufferManager = new BufferManager(frameBuffers(ctx, device), drawName);
     const outline = outlinePipelines(ctx, device, drawName);
     const spanVertexManager = new VertexBufferManager(
       [],
@@ -108,7 +108,6 @@ function queueSegments(
   blend = 'normal',
 ): void {
   ctx._renderQueue.setupBatch({
-    device,
     vertexManager: res.outline.vertexManager,
     pipeline: res.outline.pipelineFor(blend),
     clip: ctx._clip,
@@ -438,7 +437,6 @@ function drawCurve(
     blend,
   );
   ctx._renderQueue.setupBatch({
-    device,
     vertexManager: res.spanVertexManager,
     pipeline,
     clip: ctx._clip,

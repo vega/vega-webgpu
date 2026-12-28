@@ -1,6 +1,6 @@
 import type { ClipRect } from '../types/context.js';
 import { layerMode } from './blend.js';
-import { uploadBuffer } from './bufferManager.js';
+import { uploadBuffer, type FrameBuffers } from './bufferManager.js';
 import { GeometryBatch } from './geometryBatch.js';
 import type { GpuTimer } from './gpuTimer.js';
 import type { VertexBufferManager } from './vertexManager.js';
@@ -38,7 +38,6 @@ export interface FrameTargets {
 }
 
 export interface RenderBatchInfo {
-  device: GPUDevice;
   vertexManager: VertexBufferManager;
   pipeline: GPURenderPipeline;
   clip?: ClipRect;
@@ -61,14 +60,16 @@ export class RenderQueue {
   private batchInfo: RenderBatchInfo | null = null;
   private offFrame = false;
   private compositor: Compositor | null = null;
+  private pool: FrameBuffers | null = null;
 
-  /** Starts a frame, with the compositor its layered draws fold back through. */
-  startFrame(compositor: Compositor): void {
+  /** Starts a frame, with the compositor its layered draws fold back through and the pool for its batches. */
+  startFrame(compositor: Compositor, pool: FrameBuffers): void {
     this.queue = [];
     this.batch = new GeometryBatch();
     this.batchInfo = null;
     this.offFrame = false;
     this.compositor = compositor;
+    this.pool = pool;
   }
 
   /** Whether anything this frame draws somewhere other than the frame itself. */
@@ -131,8 +132,11 @@ export class RenderQueue {
     if (info === null || values === null) {
       return;
     }
+    if (!this.pool) {
+      throw new Error('[vega-webgpu] A batch was flushed outside a frame.');
+    }
     const data = uploadBuffer(
-      info.device,
+      this.pool,
       'RenderBatch Instance Buffer',
       values,
       GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,

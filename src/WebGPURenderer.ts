@@ -7,7 +7,7 @@ import { Color } from './util/color.js';
 import { GpuTimer } from './util/gpuTimer.js';
 import { RenderQueue, type FrameTargets } from './util/renderQueue.js';
 import resize, { pixelRatio } from './util/resize.js';
-import { bufferPool, forgetPool } from './util/bufferManager.js';
+import { frameBuffers } from './util/bufferManager.js';
 import { LruMap } from './util/lru.js';
 import {
   adapterOptions,
@@ -351,9 +351,6 @@ export default class WebGPURenderer extends Renderer {
    * compares the device it was made on, so it rebuilds on the next one itself.
    */
   private _dropDevice(): void {
-    if (this._device) {
-      forgetPool(this._device);
-    }
     this._device = null;
     this._gpuTimer = null;
     this._clipMasks = [];
@@ -363,6 +360,8 @@ export default class WebGPURenderer extends Renderer {
       this._ctx._pipelineCache = {};
       this._ctx._markCache = {};
       this._ctx._drawState = undefined;
+      // the pool tracks the held caches, and the context outlives the device
+      this._ctx._frameBuffers = undefined;
     }
   }
 
@@ -522,7 +521,10 @@ export default class WebGPURenderer extends Renderer {
     }
 
     this._applySampleCount(ctx);
-    this._queue.startFrame((blendMode, clip) => blendCompositeElement(ctx, device, blendMode, clip));
+    this._queue.startFrame(
+      (blendMode, clip) => blendCompositeElement(ctx, device, blendMode, clip),
+      frameBuffers(ctx, device),
+    );
 
     const o = this._origin;
     const w = this._width;
@@ -787,8 +789,8 @@ export default class WebGPURenderer extends Renderer {
    * the resource may still be referenced by a queued but not yet encoded draw.
    */
   deferDestroy(resource: { destroy(): void }): void {
-    if (this._device) {
-      bufferPool(this._device).hold(resource);
+    if (this._device && this._ctx) {
+      frameBuffers(this._ctx, this._device).hold(resource);
     } else {
       resource.destroy();
     }
@@ -806,8 +808,8 @@ export default class WebGPURenderer extends Renderer {
     // The frame is submitted, so the buffers its draws used can go. An
     // implementation keeps a destroyed buffer alive until the commands
     // referencing it have run.
-    if (this._device) {
-      bufferPool(this._device).release();
+    if (this._device && this._ctx) {
+      frameBuffers(this._ctx, this._device).release();
     }
 
     const pending = this._pendingRender;

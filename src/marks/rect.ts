@@ -2,7 +2,7 @@ import type { Bounds } from 'vega-scenegraph';
 import type { GPUVegaCanvasContext, GPUVegaScene } from '../types/context.js';
 import type { SceneItem, SceneRectExt } from '../types/scene.js';
 import { quadVertex } from '../util/arrays.js';
-import { BufferManager } from '../util/bufferManager.js';
+import { BufferManager, frameBuffers } from '../util/bufferManager.js';
 import { blendKey } from '../util/blend.js';
 import { Color, isGradient } from '../util/color.js';
 import { VertexBufferManager } from '../util/vertexManager.js';
@@ -44,7 +44,7 @@ export interface RectResources {
 
 export function rectResources(ctx: GPUVegaCanvasContext, device: GPUDevice, vb: Bounds, name: string): RectResources {
   return getMarkResources(ctx, name.toLowerCase(), device, vb, () => {
-    const bufferManager = new BufferManager(device, name);
+    const bufferManager = new BufferManager(frameBuffers(ctx, device), name);
     const vertexManager = new VertexBufferManager(
       ['float32x2'], // position
       // center, dimensions, fill color, stroke color, stroke width, corner radii
