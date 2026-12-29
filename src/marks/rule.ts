@@ -2,7 +2,7 @@ import type { Bounds } from 'vega-scenegraph';
 import type { GPUVegaCanvasContext, GPUVegaScene } from '../types/context.js';
 import type { SceneRule } from '../types/scene.js';
 import { quadVertex } from '../util/arrays.js';
-import { BufferManager } from '../util/bufferManager.js';
+import { BufferManager, frameBuffers } from '../util/bufferManager.js';
 import { blendKey } from '../util/blend.js';
 import { Color } from '../util/color.js';
 import { VertexBufferManager } from '../util/vertexManager.js';
@@ -42,7 +42,7 @@ interface RuleResources {
 
 function getResources(device: GPUDevice, ctx: GPUVegaCanvasContext, vb: Bounds): RuleResources {
   return getMarkResources(ctx, 'rule', device, vb, () => {
-    const bufferManager = new BufferManager(device, drawName);
+    const bufferManager = new BufferManager(frameBuffers(ctx, device), drawName);
     const vertexManager = new VertexBufferManager(
       ['float32x2'], // position
       // center, scale, color, half-thickness offset

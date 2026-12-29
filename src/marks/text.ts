@@ -1,7 +1,7 @@
 import type { Bounds } from 'vega-scenegraph';
 import type { GPUVegaCanvasContext, GPUVegaScene } from '../types/context.js';
 import type { SceneTextItem } from '../types/scene.js';
-import { BufferManager } from '../util/bufferManager.js';
+import { BufferManager, frameBuffers } from '../util/bufferManager.js';
 import { VertexBufferManager } from '../util/vertexManager.js';
 import { TextAtlas, type GlyphSlot } from '../util/textAtlas.js';
 import {
@@ -53,11 +53,11 @@ interface TextResources {
 
 function getResources(device: GPUDevice, ctx: GPUVegaCanvasContext, vb: Bounds): TextResources {
   return getMarkResources(ctx, 'text', device, vb, () => {
-    const bufferManager = new BufferManager(device, drawName);
+    const bufferManager = new BufferManager(frameBuffers(ctx, device), drawName);
     const vertexManager = new VertexBufferManager([], LABEL_LAYOUT);
     // a blend is baked into the pipeline state, so each mode needs its own
     const pipelineFor = blendPipelines(ctx, device, `${drawName}`, drawName, vertexManager);
-    const atlas = new TextAtlas(device, texture => ctx._renderer.deferDestroy(texture));
+    const atlas = new TextAtlas(device, frameBuffers(ctx, device));
     const scratch = document.createElement('canvas');
     const scratchCtx = scratch.getContext('2d') as CanvasRenderingContext2D;
     return {

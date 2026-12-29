@@ -7,7 +7,7 @@ import geometryForItem, { itemTurn } from '../path/geometryForItem.js';
 import { blendKey, needsBackdrop } from '../util/blend.js';
 import type { Point } from '../types/geometry.js';
 import { Color, type RGBA } from '../util/color.js';
-import { bufferPool } from '../util/bufferManager.js';
+import { frameBuffers, type FrameBuffers } from '../util/bufferManager.js';
 import { DrawRun } from '../util/drawRun.js';
 import { joinChunks } from '../util/geometryBatch.js';
 import {
@@ -183,7 +183,7 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
   state.length = segments * SEGMENT_STRIDE;
 
   if (segments > 0) {
-    const buffer = outlineBuffer(device, state, outlines, heldOutline);
+    const buffer = outlineBuffer(frameBuffers(ctx, device), state, outlines, heldOutline);
     for (const run of outlineRuns) {
       ctx._renderQueue.enqueue({
         pipeline: res.outline.pipelineFor(run.blend),
@@ -249,22 +249,24 @@ interface OutlineState {
  * writeBuffer is ordered on the queue, so a rewrite lands after the previous
  * frame's draws have read it.
  */
-function outlineBuffer(device: GPUDevice, state: OutlineState, outlines: OutlineBuffer, held: boolean): GPUBuffer {
+function outlineBuffer(pool: FrameBuffers, state: OutlineState, outlines: OutlineBuffer, held: boolean): GPUBuffer {
   if (state.buffer && held) {
     return state.buffer;
   }
+  const device = pool.device;
   const bytes = new Uint8Array(outlines.data.buffer, 0, outlines.length * 4);
   if (!state.buffer || state.capacity < bytes.byteLength) {
     let capacity = Math.max(bytes.byteLength, 4096);
     if (state.buffer) {
       capacity = Math.max(capacity, state.capacity * 2);
-      bufferPool(device).hold(state.buffer);
+      pool.hold(state.buffer);
     }
     state.buffer = device.createBuffer({
       label: `${drawName} Outline`,
       size: capacity,
       usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
     });
+    pool.keep(state.buffer);
     state.capacity = capacity;
   }
   device.queue.writeBuffer(state.buffer, 0, bytes, 0, bytes.byteLength);

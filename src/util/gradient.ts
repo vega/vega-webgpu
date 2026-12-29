@@ -1,7 +1,7 @@
 import type { GPUVegaCanvasContext } from '../types/context.js';
 import type { SceneGradient } from '../types/scene.js';
 import { getMarkResources } from '../marks/util.js';
-import { bufferPool, HeldBuffers, uploadBuffer } from './bufferManager.js';
+import { frameBuffers, HeldBuffers, uploadBuffer, type FrameBuffers } from './bufferManager.js';
 import { cssColor } from './color.js';
 import { groupLayout, linearSampler, viewOf } from './webgpu.js';
 
@@ -10,6 +10,7 @@ const RAMP_SIZE = 256;
 
 export interface GradientResources {
   device: GPUDevice;
+  pool: FrameBuffers;
   /** Stop ramps keyed by gradient id (or serialized stops). */
   ramps: Map<string, GPUTexture>;
   /** The params buffer and bind group of a gradient over one box, by ramp and params. */
@@ -17,11 +18,10 @@ export interface GradientResources {
 }
 
 export function getGradientResources(device: GPUDevice, ctx: GPUVegaCanvasContext): GradientResources {
-  return getMarkResources(ctx, '__gradient', device, undefined, () => ({
-    device,
-    ramps: new Map(),
-    groups: new HeldBuffers(bufferPool(device)),
-  }));
+  return getMarkResources(ctx, '__gradient', device, undefined, () => {
+    const pool = frameBuffers(ctx, device);
+    return { device, pool, ramps: new Map(), groups: new HeldBuffers(pool) };
+  });
 }
 
 function rampKey(gradient: SceneGradient): string {
@@ -78,6 +78,7 @@ function getStopRamp(res: GradientResources, gradient: SceneGradient): GPUTextur
     format: 'rgba8unorm',
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
   });
+  res.pool.keep(texture);
   res.device.queue.writeTexture({ texture }, data, { bytesPerRow: RAMP_SIZE * 4 }, [RAMP_SIZE, 1, 1]);
 
   res.ramps.set(key, texture);
@@ -123,7 +124,7 @@ export function createGradientBindGroup(
   }
   // held across frames by value, so it cannot come from the frame pool
   const buffer = uploadBuffer(
-    res.device,
+    res.pool,
     'Gradient Params',
     params,
     GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,

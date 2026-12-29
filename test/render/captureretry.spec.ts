@@ -11,14 +11,14 @@ interface TestRenderer {
 }
 
 /**
- * A capture whose frame fails takes the frame again on a new device. The
- * device it gives up can be perfectly fine, a mark that threw for example, so
- * it has to be destroyed, or it keeps what the frame pool and the caches held.
- * That is no loss of the device, so it is not reported as one.
+ * A capture whose frame fails takes the frame again on a new device, when the
+ * view has one of its own. The device it gives up can be perfectly fine, a mark
+ * that threw for example, so it has to be destroyed, since nothing draws with it
+ * any more. That is no loss of the device, so it is not reported as one.
  */
 test('a capture retry destroys the device it gives up', async ({ page }) => {
   test.setTimeout(120_000);
-  await page.goto(harnessUrl('spec', 'bar'));
+  await page.goto(harnessUrl('spec', 'bar', 'webgpu', '&shareDevice=0'));
   await waitForRender(page);
   const out = await page.evaluate(async () => {
     const counts = { devices: 0, destroyed: 0 };
@@ -55,6 +55,47 @@ test('a capture retry destroys the device it gives up', async ({ page }) => {
   expect(out.devices, 'devices asked for').toBe(1);
   expect(out.destroyed, 'devices destroyed').toBe(1);
   expect(out.lost, 'reported as a lost device').toBeNull();
+});
+
+/** A readback whose mapping fails destroys its buffer, which nothing else holds. */
+test('a failed readback destroys its buffer', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.goto(harnessUrl('spec', 'bar'));
+  await waitForRender(page);
+  const out = await page.evaluate(async () => {
+    const readback = { made: 0, destroyed: 0 };
+    const isReadback = (buffer: GPUBuffer) => buffer.label === 'Capture Readback';
+    const createBuffer = GPUDevice.prototype.createBuffer;
+    GPUDevice.prototype.createBuffer = function (d: GPUBufferDescriptor) {
+      const buffer = createBuffer.call(this, d);
+      if (isReadback(buffer)) {
+        readback.made++;
+      }
+      return buffer;
+    };
+    const destroy = GPUBuffer.prototype.destroy;
+    GPUBuffer.prototype.destroy = function () {
+      if (isReadback(this)) {
+        readback.destroyed++;
+      }
+      return destroy.call(this);
+    };
+    const mapAsync = GPUBuffer.prototype.mapAsync;
+    GPUBuffer.prototype.mapAsync = function (...a: unknown[]) {
+      if (!isReadback(this)) {
+        return mapAsync.apply(this, a as never);
+      }
+      GPUBuffer.prototype.mapAsync = mapAsync;
+      return Promise.reject(new Error('a mapping that fails once'));
+    };
+    const r = (window as unknown as { view: { _renderer: TestRenderer } }).view._renderer;
+    const shot = await r.captureFrame();
+    return { width: shot.width, ...readback };
+  });
+  console.log(JSON.stringify(out));
+  expect(out.width, 'the retry captured the frame').toBeGreaterThan(0);
+  expect(out.made, 'readback buffers made').toBe(2);
+  expect(out.destroyed, 'readback buffers destroyed').toBe(2);
 });
 
 /**

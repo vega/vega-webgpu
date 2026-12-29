@@ -2,7 +2,7 @@ import type { Bounds } from 'vega-scenegraph';
 import type { GPUVegaCanvasContext, GPUVegaScene } from '../types/context.js';
 import type { SceneImageItem, SceneImageSource } from '../types/scene.js';
 import { quadVertex } from '../util/arrays.js';
-import { BufferManager } from '../util/bufferManager.js';
+import { BufferManager, frameBuffers, type FrameBuffers } from '../util/bufferManager.js';
 import { VertexBufferManager } from '../util/vertexManager.js';
 import { blendKey } from '../util/blend.js';
 import { imageTexture, textureBindGroup, uploadImage, viewOf } from '../util/webgpu.js';
@@ -19,6 +19,7 @@ interface TextureEntry {
 
 interface ImageResources {
   device: GPUDevice;
+  pool: FrameBuffers;
   bufferManager: BufferManager;
   /** The quad, one pipeline per blend mode. */
   pipelineFor: (blend: string) => GPURenderPipeline;
@@ -31,7 +32,7 @@ interface ImageResources {
 
 function getResources(device: GPUDevice, ctx: GPUVegaCanvasContext, vb: Bounds): ImageResources {
   return getMarkResources(ctx, 'image', device, vb, () => {
-    const bufferManager = new BufferManager(device, drawName);
+    const bufferManager = new BufferManager(frameBuffers(ctx, device), drawName);
     const vertexManager = new VertexBufferManager(
       ['float32x2'], // position
       ['float32x2', 'float32x2', 'float32'], // origin, size, opacity
@@ -59,6 +60,7 @@ function getResources(device: GPUDevice, ctx: GPUVegaCanvasContext, vb: Bounds):
     });
     return {
       device,
+      pool: frameBuffers(ctx, device),
       bufferManager,
       pipelineFor,
       geometryBuffer,
@@ -186,7 +188,7 @@ function writeMipChain(
 function getBindGroup(res: ImageResources, image: SceneImageSource, smooth: boolean): GPUBindGroup {
   let entry = res.textures.get(image as object);
   if (!entry) {
-    entry = { texture: uploadTexture(res.device, image), bindGroups: new Map() };
+    entry = { texture: res.pool.keep(uploadTexture(res.device, image)), bindGroups: new Map() };
     res.textures.set(image as object, entry);
   }
   const key = smooth ? 'smooth' : 'pixelated';

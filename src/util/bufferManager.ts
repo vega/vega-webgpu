@@ -1,6 +1,12 @@
+import type { GPUVegaCanvasContext } from '../types/context.js';
+
+/** Anything with a `destroy()`. */
+type Resource = { destroy(): void };
+
 /**
  * Buffers a frame's draws write, and resources they replace, given back once
- * the frame is submitted.
+ * the frame is submitted. One per renderer, so another view drawing does not
+ * age out what a still one holds.
  *
  * A mark writes a buffer per draw and WebGPU frees none of them on its own, so
  * a hovered chart was creating hundreds a frame and holding every one, which
@@ -17,18 +23,56 @@
  * since an implementation keeps a buffer alive until the commands using it have
  * run.
  */
-class FrameBuffers {
+export class FrameBuffers {
   /** How many frames have ended, which is what a held entry is stamped with when a frame draws with it. */
   frame = 0;
-  private current: { destroy(): void }[] = [];
-  private previous: { destroy(): void }[] = [];
+  private current: Resource[] = [];
+  private previous: Resource[] = [];
   private taken: GPUBuffer[] = [];
   private free = new Map<string, GPUBuffer[]>();
   private held = new Set<HeldBuffers<{ buffer: GPUBuffer }>>();
+  /** What lasts across frames, for dispose(). Weak, so what a mark replaces or drops can still be collected. */
+  private kept = new Set<WeakRef<Resource>>();
+  private collected = new FinalizationRegistry<WeakRef<Resource>>(ref => this.kept.delete(ref));
 
-  hold<T extends { destroy(): void }>(resource: T): T {
+  constructor(readonly device: GPUDevice) {}
+
+  hold<T extends Resource>(resource: T): T {
     this.current.push(resource);
     return resource;
+  }
+
+  /** Tracks a resource that lasts across frames, for dispose(). */
+  keep<T extends Resource>(resource: T): T {
+    const ref = new WeakRef<Resource>(resource);
+    this.kept.add(ref);
+    this.collected.register(resource, ref);
+    return resource;
+  }
+
+  /**
+   * Destroys everything, since the device may outlive the renderer. Only
+   * between frames, so no queued draw still reads any of it. Destroying one
+   * that `hold` already let go of again is harmless.
+   */
+  dispose(): void {
+    for (const ref of this.kept) {
+      ref.deref()?.destroy();
+    }
+    for (const resource of [...this.previous, ...this.current, ...this.taken]) {
+      resource.destroy();
+    }
+    for (const unused of this.free.values()) {
+      for (const buffer of unused) {
+        buffer.destroy();
+      }
+    }
+    this.kept.clear();
+    this.previous = [];
+    this.current = [];
+    this.taken = [];
+    this.free.clear();
+    this.held.clear();
   }
 
   /** Sweeps the cache at the end of every frame until it is empty. */
@@ -37,9 +81,10 @@ class FrameBuffers {
   }
 
   /** A buffer of at least this size and of this usage for the frame, from the pool where one is free. */
-  take(device: GPUDevice, label: string, size: number, usage: GPUBufferUsageFlags): GPUBuffer {
+  take(label: string, size: number, usage: GPUBufferUsageFlags): GPUBuffer {
     const bucket = bucketSize(size);
-    const buffer = this.free.get(poolKey(bucket, usage))?.pop() ?? device.createBuffer({ label, size: bucket, usage });
+    const buffer =
+      this.free.get(poolKey(bucket, usage))?.pop() ?? this.device.createBuffer({ label, size: bucket, usage });
     this.taken.push(buffer);
     return buffer;
   }
@@ -144,25 +189,12 @@ function bucketSize(size: number): number {
   return Math.ceil(size / step) * step;
 }
 
-const pools = new WeakMap<GPUDevice, FrameBuffers>();
-
-/**
- * Lets go of a device's pool and the held caches it sweeps. The canvas context
- * keeps the device it was configured with, so a pool left keyed by it would
- * keep all of them as long as the canvas lives. Their buffers go with the device.
- */
-export function forgetPool(device: GPUDevice): void {
-  pools.delete(device);
-}
-
-/** The frame's buffers for a device, which die with it. */
-export function bufferPool(device: GPUDevice): FrameBuffers {
-  let pool = pools.get(device);
-  if (!pool) {
-    pool = new FrameBuffers();
-    pools.set(device, pool);
+/** The renderer's frame buffers, on its canvas context, made again when the device changes. */
+export function frameBuffers(ctx: GPUVegaCanvasContext, device: GPUDevice): FrameBuffers {
+  if (ctx._frameBuffers?.device !== device) {
+    ctx._frameBuffers = new FrameBuffers(device);
   }
-  return pool;
+  return ctx._frameBuffers;
 }
 
 /**
@@ -172,19 +204,18 @@ export function bufferPool(device: GPUDevice): FrameBuffers {
  * create then throws "size (32) is too large for the implementation".
  *
  * `lasting` keeps the buffer out of the frame pool, for the few that are held
- * across frames rather than written again.
+ * across frames rather than written again. The pool still tracks it for dispose().
  */
 export function uploadBuffer(
-  device: GPUDevice,
+  pool: FrameBuffers,
   label: string,
   data: Uint16Array | Uint32Array | Float32Array,
   usage: GPUBufferUsageFlags,
   lasting = false,
 ): GPUBuffer {
+  const device = pool.device;
   const size = (data.byteLength + 3) & ~3;
-  const buffer = lasting
-    ? device.createBuffer({ label, size, usage })
-    : bufferPool(device).take(device, label, size, usage);
+  const buffer = lasting ? pool.keep(device.createBuffer({ label, size, usage })) : pool.take(label, size, usage);
   const bytes = new Uint8Array(data.buffer as ArrayBuffer, data.byteOffset, data.byteLength);
   // writeBuffer copies whole words, so an unaligned tail needs padding
   let src = bytes;
@@ -202,13 +233,13 @@ export function uploadBuffer(
  */
 export class BufferManager {
   constructor(
-    private readonly device: GPUDevice,
+    private readonly pool: FrameBuffers,
     private readonly bufferName: string,
   ) {}
 
   createGeometryBuffer(data: Float32Array, lasting = false): GPUBuffer {
     return uploadBuffer(
-      this.device,
+      this.pool,
       `${this.bufferName} Geometry Buffer`,
       data,
       GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
@@ -218,7 +249,7 @@ export class BufferManager {
 
   createInstanceBuffer(data: Float32Array): GPUBuffer {
     return uploadBuffer(
-      this.device,
+      this.pool,
       `${this.bufferName} Instance Buffer`,
       data,
       GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,

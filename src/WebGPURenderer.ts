@@ -7,15 +7,10 @@ import { Color } from './util/color.js';
 import { GpuTimer } from './util/gpuTimer.js';
 import { RenderQueue, type FrameTargets } from './util/renderQueue.js';
 import resize, { pixelRatio } from './util/resize.js';
-import { bufferPool, forgetPool } from './util/bufferManager.js';
+import { frameBuffers } from './util/bufferManager.js';
 import { LruMap } from './util/lru.js';
-import {
-  adapterOptions,
-  defaultSampleCount,
-  normalizeSampleCount,
-  preferredColorFormat,
-  viewOf,
-} from './util/webgpu.js';
+import { pageDevice, requestDevice, watchLoss, type LossWatcher } from './util/device.js';
+import { defaultSampleCount, normalizeSampleCount, preferredColorFormat, viewOf } from './util/webgpu.js';
 
 const viewBounds = (origin: readonly [number, number], width: number, height: number) =>
   new Bounds().set(0, 0, width, height).translate(-origin[0], -origin[1]);
@@ -66,6 +61,7 @@ export default class WebGPURenderer extends Renderer {
     offscreen: false,
     sampleCount: defaultSampleCount,
     redrawOnZoom: true,
+    shareDevice: true,
   };
 
   private _canvas: (HTMLCanvasElement & { _pickCanvas?: HTMLCanvasElement }) | null = null;
@@ -76,6 +72,10 @@ export default class WebGPURenderer extends Renderer {
   private _pickContext: CanvasRenderingContext2D | null = null;
   private _ctx: GPUVegaCanvasContext | null = null;
   private _device: GPUDevice | null = null;
+  /** Whether the device is the page's, which this renderer never destroys. */
+  private _deviceShared = false;
+  /** The loss watcher, held here since the device holds it weakly, and its unwatch. */
+  private _loss: { watcher: LossWatcher; unwatch: () => void } | null = null;
   private _msaa: TextureSlot = { texture: null, device: null };
   /** Whether the last frame had to draw off the frame. Read by the tests. */
   private _offFrame = false;
@@ -90,11 +90,9 @@ export default class WebGPURenderer extends Renderer {
 
   /** Reason the GPU device was lost, if it ever was. Set for every reason. */
   deviceLostReason: string | null = null;
-  /** Devices a capture retry destroyed, so their loss is not reported as one. */
-  private _retired = new WeakSet<GPUDevice>();
   /** Set to an object to accumulate per-mark draw time. Diagnostic only. */
   markTimings: Record<string, number> | null = null;
-  /** Number of GPU devices this renderer has created. */
+  /** Number of times this renderer has taken a device. */
   deviceGeneration = 0;
   private _recoveries = 0;
 
@@ -311,49 +309,45 @@ export default class WebGPURenderer extends Renderer {
 
   private async _reinit(): Promise<{ device: GPUDevice; ctx: GPUVegaCanvasContext }> {
     let device = this._device;
-    const ctx = this._ctx;
-    if (!ctx) {
+    if (!this._ctx) {
       throw new Error('[vega-webgpu] Renderer is not initialized.');
     }
+    const shared = this.wgOptions.shareDevice !== false;
+    if (device && this._deviceShared !== shared) {
+      this._releaseGpu();
+      device = null;
+    }
     if (!device) {
-      if (typeof navigator === 'undefined' || !navigator.gpu) {
-        throw new Error('[vega-webgpu] WebGPU is not supported in this environment.');
-      }
-      const adapter = await navigator.gpu.requestAdapter(adapterOptions());
-      if (!adapter) {
-        throw new Error('[vega-webgpu] No suitable GPU adapter found.');
-      }
-      device = await adapter.requestDevice({
-        // timestamps measure gpu time without stalling the frame, where offered
-        requiredFeatures: adapter.features.has('timestamp-query') ? ['timestamp-query'] : [],
-        // a device gets the 8192 default unless it asks for what the adapter has
-        requiredLimits: { maxTextureDimension2D: adapter.limits.maxTextureDimension2D },
-      });
+      device = await (shared ? pageDevice() : requestDevice());
       this._gpuTimer = GpuTimer.create(device);
       this._device = device;
+      this._deviceShared = shared;
       this._applyTextureLimit(device.limits.maxTextureDimension2D);
       this.deviceGeneration++;
       this._handleDeviceLoss(device);
 
-      ctx.configure({
+      // read after the wait, since initialize() may have replaced the canvas
+      this._ctx.configure({
         device,
         format: preferredColorFormat(),
         usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
         alphaMode: 'premultiplied',
       });
+    } else {
+      // it lasted into a second frame, so a later loss counts from zero
+      this._recoveries = 0;
     }
-    return { device, ctx };
+    return { device, ctx: this._ctx };
   }
 
   /**
-   * Drops the device and everything built on it. Pipelines, textures and
-   * buffers all belong to a device, so none of them outlive it. A texture slot
-   * compares the device it was made on, so it rebuilds on the next one itself.
+   * Drops the device and the caches built on it. What the renderer made on it
+   * is freed in _releaseGpu, since the page's device outlives the renderer.
    */
   private _dropDevice(): void {
-    if (this._device) {
-      forgetPool(this._device);
-    }
+    // so destroying it next is not reported as a loss
+    this._loss?.unwatch();
+    this._loss = null;
     this._device = null;
     this._gpuTimer = null;
     this._clipMasks = [];
@@ -363,26 +357,25 @@ export default class WebGPURenderer extends Renderer {
       this._ctx._pipelineCache = {};
       this._ctx._markCache = {};
       this._ctx._drawState = undefined;
+      // the pool tracks the held caches, and the context outlives the device
+      this._ctx._frameBuffers = undefined;
     }
   }
 
   /**
-   * A device is never destroyed from here, so every loss is the browser's,
-   * including reason 'destroyed' (memory pressure reclaims a device that way).
-   * Keeping the dead one leaves the renderer permanently broken.
+   * The renderer stops watching a device before it destroys one, so every loss
+   * it hears of comes from elsewhere, including reason 'destroyed' (memory
+   * pressure reclaims a device that way). Keeping the dead one leaves the
+   * renderer permanently broken.
    */
   private _handleDeviceLoss(device: GPUDevice): void {
-    device.lost.then(info => {
-      // a capture retry destroyed it, which is no loss of the browser's
-      if (info.reason === 'destroyed' && this._retired.has(device)) {
-        return;
-      }
+    const watcher: LossWatcher = info => {
       this.deviceLostReason = `${info.reason}: ${info.message}`;
       if (this._device !== device) {
         return; // already replaced
       }
       if (this._finalized) {
-        return; // finalize() destroyed it on purpose
+        return; // nothing draws after finalize()
       }
       console.warn(`[vega-webgpu] GPU device lost (${info.reason}: ${info.message}); reinitializing.`);
       this._dropDevice();
@@ -391,7 +384,8 @@ export default class WebGPURenderer extends Renderer {
         this._recoveries++;
         this.frame();
       }
-    });
+    };
+    this._loss = { watcher, unwatch: watchLoss(device, watcher) };
   }
 
   /**
@@ -451,25 +445,47 @@ export default class WebGPURenderer extends Renderer {
     return this;
   }
 
-  /** Drops the device and the timer, without marking the renderer finished. */
+  /** Frees what the renderer made on the GPU, and its own device, without marking it finished. */
   private _releaseGpu(): void {
     if (this._settleTimer !== null) {
       clearTimeout(this._settleTimer);
       this._settleTimer = null;
     }
-    const device = this._device;
+    const device = this._deviceShared ? null : this._device;
     this._gpuTimer?.destroy();
+    this._releaseSlots(
+      this._msaa,
+      this._mask,
+      this._layer,
+      this._layerResolve,
+      this._backdrop,
+      this._offscreen,
+      this._clipPlaceholder,
+    );
+    for (const mask of this._clipMasks) {
+      mask.release();
+    }
+    this._ctx?._frameBuffers?.dispose();
+    // the canvas texture is on the device, which may outlive the renderer
+    this._ctx?.unconfigure();
     this._dropDevice();
     device?.destroy();
   }
 
+  /** Destroys the textures in `slots`, so the next frame makes new ones. */
+  private _releaseSlots(...slots: TextureSlot[]): void {
+    for (const slot of slots) {
+      slot.texture?.destroy();
+      slot.texture = null;
+    }
+  }
+
   /**
-   * Releases the GPU device and everything built on it.
+   * Destroys the buffers and textures this renderer made, and its device if it has its own.
    *
-   * vega's own View.finalize does not reach the renderer, so a page that
-   * creates and discards views leaks a device each time. After this the
-   * renderer draws nothing and asks for no device until it is initialized
-   * again, so call it when the view is going away for good.
+   * vega's own View.finalize does not reach the renderer. After this the renderer
+   * draws nothing until it is initialized again, so call it when the view is going
+   * away for good.
    */
   finalize(): void {
     this._finalized = true;
@@ -498,10 +514,7 @@ export default class WebGPURenderer extends Renderer {
       return;
     }
     ctx._sampleCount = requested;
-    for (const slot of [this._msaa, this._layer]) {
-      slot.texture?.destroy();
-      slot.texture = null;
-    }
+    this._releaseSlots(this._msaa, this._layer);
   }
 
   private async _frame(scene: GPUVegaScene, markTypes?: string[], settle?: boolean): Promise<void> {
@@ -522,7 +535,10 @@ export default class WebGPURenderer extends Renderer {
     }
 
     this._applySampleCount(ctx);
-    this._queue.startFrame((blendMode, clip) => blendCompositeElement(ctx, device, blendMode, clip));
+    this._queue.startFrame(
+      (blendMode, clip) => blendCompositeElement(ctx, device, blendMode, clip),
+      frameBuffers(ctx, device),
+    );
 
     const o = this._origin;
     const w = this._width;
@@ -629,14 +645,15 @@ export default class WebGPURenderer extends Renderer {
     const capture = this._capture;
     this._capture = null;
     capture?.resolve({ width, height, data: new Uint8Array(0) });
-    this._finishFrame();
+    // nothing drew, so what the view holds does not age
+    this._finishFrame(false);
     return true;
   }
 
   /**
    * Leaves a frame whose device went while it waited for one, through
-   * finalize(), a new canvas, a loss or a capture retry. Drawing on would fill
-   * the caches that let go of that device again, on a device that is gone.
+   * finalize() or a loss. Drawing on would fill the caches that let go of that
+   * device again, on a device that is gone.
    *
    * After finalize() nothing draws again. A frame that starts after it, and a
    * first device that only arrived after it, go here. Otherwise whatever
@@ -690,11 +707,11 @@ export default class WebGPURenderer extends Renderer {
       }
       // A device that goes away mid-capture takes its readback buffer with it,
       // and mapAsync then rejects with the instance already gone. Rebuild and
-      // take the frame again, letting a second failure through. A device that
-      // was still fine goes too, or it would keep what the pool and the caches
-      // held for as long as it is not collected.
-      if (this._device) {
-        this._retired.add(this._device);
+      // take the frame again, letting a second failure through.
+      const device = this._device;
+      if (device && this._deviceShared) {
+        // its loss can arrive just after the rejection, and the retry must not draw on it
+        await Promise.race([device.lost, new Promise(resolve => setTimeout(resolve, 0))]);
       }
       this._releaseGpu();
       return await this._captureOnce(timeoutMs);
@@ -751,7 +768,10 @@ export default class WebGPURenderer extends Renderer {
     encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow }, [width, height, 1]);
     device.queue.submit([encoder.finish()]);
 
-    await buffer.mapAsync(GPUMapMode.READ);
+    await buffer.mapAsync(GPUMapMode.READ).catch(err => {
+      buffer.destroy();
+      throw err;
+    });
     const padded = new Uint8Array(buffer.getMappedRange());
     const data = new Uint8Array(width * height * 4);
     for (let y = 0; y < height; y++) {
@@ -787,8 +807,8 @@ export default class WebGPURenderer extends Renderer {
    * the resource may still be referenced by a queued but not yet encoded draw.
    */
   deferDestroy(resource: { destroy(): void }): void {
-    if (this._device) {
-      bufferPool(this._device).hold(resource);
+    if (this._device && this._ctx) {
+      frameBuffers(this._ctx, this._device).hold(resource);
     } else {
       resource.destroy();
     }
@@ -800,14 +820,14 @@ export default class WebGPURenderer extends Renderer {
    * Every exit from a frame (completion, early return, or failure) must come
    * through here, or `_isRendering` stays stuck and awaiting callers never wake.
    */
-  private _finishFrame(): void {
+  private _finishFrame(drew = true): void {
     this._isRendering = false;
 
     // The frame is submitted, so the buffers its draws used can go. An
     // implementation keeps a destroyed buffer alive until the commands
     // referencing it have run.
-    if (this._device) {
-      bufferPool(this._device).release();
+    if (drew && this._device && this._ctx) {
+      frameBuffers(this._ctx, this._device).release();
     }
 
     const pending = this._pendingRender;

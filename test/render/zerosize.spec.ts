@@ -174,3 +174,47 @@ test('a view with no size draws nothing and logs nothing', async ({ page }) => {
     expect(said, `${renderer} logged while the view had no size`).toEqual([]);
   }
 });
+
+/**
+ * A frame skipped for having no size draws nothing, so it does not age what the
+ * view holds. Back at its size the view makes none of it again.
+ */
+test('a view keeps what it holds through frames it has no size for', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.goto(harnessUrl('spec', 'legends'));
+  await waitForRender(page);
+  const out = await page.evaluate(async () => {
+    const view = (window as unknown as { view: TestView }).view;
+    const r = view._renderer;
+    const scene = view.scenegraph().root;
+    const counts = { buffers: 0, bindGroups: 0 };
+    const createBuffer = GPUDevice.prototype.createBuffer;
+    GPUDevice.prototype.createBuffer = function (d: GPUBufferDescriptor) {
+      counts.buffers++;
+      return createBuffer.call(this, d);
+    };
+    const createBindGroup = GPUDevice.prototype.createBindGroup;
+    GPUDevice.prototype.createBindGroup = function (d: GPUBindGroupDescriptor) {
+      counts.bindGroups++;
+      return createBindGroup.call(this, d);
+    };
+    const draw = async (times: number) => {
+      const from = { ...counts };
+      for (let i = 0; i < times; i++) {
+        await r.renderAsync(scene);
+      }
+      return { buffers: counts.buffers - from.buffers, bindGroups: counts.bindGroups - from.bindGroups };
+    };
+    await draw(3);
+    const settled = await draw(1);
+    const canvas = r.canvas();
+    const width = canvas.width;
+    canvas.width = 0;
+    await draw(3);
+    canvas.width = width;
+    return { settled, after: await draw(1) };
+  });
+  console.log(JSON.stringify(out));
+  expect(out.after.buffers, 'buffers made again').toBeLessThanOrEqual(out.settled.buffers + 1);
+  expect(out.after.bindGroups, 'bind groups made again').toBeLessThanOrEqual(out.settled.bindGroups + 1);
+});

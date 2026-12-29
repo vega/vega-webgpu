@@ -22,5 +22,6 @@ renderModule('webgpu', {
 });
 
 export { WebGPURenderer };
+export { sharedDevice, webgpuAvailable } from './src/util/device.js';
 /** Every value this renderer accepts for a mark's `blend`. */
 export { BLEND_MODES } from './src/shaders/blendComposite.js';

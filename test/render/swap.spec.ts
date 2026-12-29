@@ -3,7 +3,8 @@ import { harnessUrl, waitForRender } from './drive.js';
 
 /**
  * vega swaps renderers by dropping the old one without finalizing it, so
- * taking over an element has to release whoever held it before.
+ * taking over an element has to release whoever held it before. Each renderer
+ * here has a device of its own, since the page's one is never let go.
  */
 test('swapping renderers does not pile up devices', async ({ page }) => {
   test.setTimeout(180_000);
@@ -24,9 +25,11 @@ test('swapping renderers does not pile up devices', async ({ page }) => {
     // vega builds a fresh renderer on every swap back, and it starts from the
     // defaults rather than the options the harness applied to the first one
     const offscreen = () => {
-      const options = (view as unknown as { _renderer?: { wgOptions?: { offscreen: boolean } } })._renderer?.wgOptions;
+      const options = (view as unknown as { _renderer?: { wgOptions?: { offscreen: boolean; shareDevice: boolean } } })
+        ._renderer?.wgOptions;
       if (options) {
         options.offscreen = true;
+        options.shareDevice = false;
       }
     };
     for (let i = 0; i < 4; i++) {

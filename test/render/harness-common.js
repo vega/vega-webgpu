@@ -117,7 +117,7 @@ function applyTestOptions(renderer, params) {
   }
   // Both ways: the options default to on, so a knob that can only set one on
   // cannot reach the path it turns off.
-  for (const name of ['cacheShapes', 'exactRotatedText', 'canvasTextDrift']) {
+  for (const name of ['cacheShapes', 'exactRotatedText', 'canvasTextDrift', 'shareDevice']) {
     const on = boolParam(params, name);
     if (on !== undefined) {
       options[name] = on;

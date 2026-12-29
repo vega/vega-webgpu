@@ -4,7 +4,7 @@ import type { SceneSymbolExt } from '../types/scene.js';
 import geometryForItem, { itemTurn } from '../path/geometryForItem.js';
 import { symbol as symbolShapeGeometry } from '../path/shapes.js';
 import { DASH_FLATNESS } from '../path/geometryForPath.js';
-import { BufferManager, bufferPool } from '../util/bufferManager.js';
+import { BufferManager, frameBuffers } from '../util/bufferManager.js';
 import { LruMap } from '../util/lru.js';
 import { blendKey } from '../util/blend.js';
 import { Color } from '../util/color.js';
@@ -70,7 +70,8 @@ interface SymbolResources {
 
 function getResources(device: GPUDevice, ctx: GPUVegaCanvasContext, vb: Bounds): SymbolResources {
   return getMarkResources(ctx, 'symbol', device, vb, () => {
-    const bufferManager = new BufferManager(device, drawName);
+    const pool = frameBuffers(ctx, device);
+    const bufferManager = new BufferManager(pool, drawName);
     const circleVertexManager = new VertexBufferManager(
       ['float32x2'], // position
       // center, radius, fill color, stroke color, stroke width
@@ -108,10 +109,10 @@ function getResources(device: GPUDevice, ctx: GPUVegaCanvasContext, vb: Bounds):
       // a draw queued this frame may still read an evicted one, so the pool frees it later
       shapeCache: new LruMap<string, ShapeGeometry>(MAX_SHAPE_CACHE, ({ fill, stroke }) => {
         if (fill) {
-          bufferPool(device).hold(fill);
+          pool.hold(fill);
         }
         if (stroke) {
-          bufferPool(device).hold(stroke);
+          pool.hold(stroke);
         }
       }),
       outline,

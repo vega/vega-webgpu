@@ -1,7 +1,7 @@
 import { Bounds, boundContext, sceneVisit, pathRectangle, type PathSink } from 'vega-scenegraph';
 import geometryForPath, { DASH_FLATNESS } from '../path/geometryForPath.js';
 import geometryForItem, { type ItemTransform } from '../path/geometryForItem.js';
-import { BufferManager, bufferPool, HeldBuffers, uploadBuffer } from '../util/bufferManager.js';
+import { BufferManager, frameBuffers, HeldBuffers, uploadBuffer, type FrameBuffers } from '../util/bufferManager.js';
 import type { PathGeometry, Point } from '../types/geometry.js';
 import { dashPolyline, prepareDash } from '../util/dash.js';
 import {
@@ -71,7 +71,7 @@ export function getMarkResources<T extends { device: GPUDevice }>(
 /** The context's draw state for `device`, made again when the device changes. */
 export function drawState(ctx: GPUVegaCanvasContext, device: GPUDevice): DrawState {
   if (ctx._drawState?.device !== device) {
-    ctx._drawState = new DrawState(device);
+    ctx._drawState = new DrawState(frameBuffers(ctx, device));
   }
   return ctx._drawState;
 }
@@ -534,7 +534,7 @@ export function fillResources(
   name: string,
   outlineName = `${name}Dash`,
 ): FillResources {
-  const bufferManager = new BufferManager(device, name);
+  const bufferManager = new BufferManager(frameBuffers(ctx, device), name);
   const vertexManager = new VertexBufferManager(['float32x2', 'float32x4']); // position, colour
   return {
     device,
@@ -652,7 +652,7 @@ function getClipMaskResources(device: GPUDevice, ctx: GPUVegaCanvasContext, vb: 
     const coverage = maskPipelines(ctx, device, 'Clip Mask', 'SolidFill', vertexManager, 'clip-mask');
     return {
       device,
-      bufferManager: new BufferManager(device, 'ClipMask'),
+      bufferManager: new BufferManager(frameBuffers(ctx, device), 'ClipMask'),
       pipeline: () => coverage('normal'),
     };
   });
@@ -742,6 +742,7 @@ function maskPipelines(
 /** What compositing a stroke through a coverage mask needs. */
 interface MaskResources {
   device: GPUDevice;
+  pool: FrameBuffers;
   /** SLine writing coverage into the mask, where the largest value wins. */
   strokePipeline: () => GPURenderPipeline;
   /** Paints a colour through a finished mask, one pipeline per blend mode. */
@@ -757,11 +758,13 @@ function getMaskResources(device: GPUDevice, ctx: GPUVegaCanvasContext): MaskRes
     // a mark pipeline in all but its shader, so a mode the blend state cannot
     // express paints the mask into a layer and is folded in from there
     const compositeFor = blendPipelines(ctx, device, 'Mask Composite', 'MaskComposite', new VertexBufferManager());
+    const pool = frameBuffers(ctx, device);
     return {
       device,
+      pool,
       strokePipeline: () => coverage('normal'),
       compositeFor,
-      groups: new HeldBuffers(bufferPool(device)),
+      groups: new HeldBuffers(pool),
     };
   });
 }
@@ -923,7 +926,8 @@ function maskGroup(
   // key, so only the group is new. Held across frames by value, so the buffer
   // cannot come from the frame pool.
   const buffer =
-    held?.buffer ?? uploadBuffer(device, 'Mask Params', params, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, true);
+    held?.buffer ??
+    uploadBuffer(res.pool, 'Mask Params', params, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, true);
   const group = device.createBindGroup({
     label: 'Mask Bind Group',
     layout: groupLayout(device, 'mask'),

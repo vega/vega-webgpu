@@ -2,6 +2,7 @@ import type { TextDrift } from '../util/canvasDrift.js';
 import type { Bounds, PathSink } from 'vega-scenegraph';
 import type WebGPURenderer from '../WebGPURenderer.js';
 import type { DrawState } from '../util/drawState.js';
+import type { FrameBuffers } from '../util/bufferManager.js';
 import type { RenderQueue } from '../util/renderQueue.js';
 import type { ItemGeometry, PathGeometry } from './geometry.js';
 import type { LruMap } from '../util/lru.js';
@@ -84,6 +85,8 @@ export interface GPUVegaOptions {
    * which is softer but skips the redraw and cannot grow past the texture cap.
    */
   redrawOnZoom: boolean;
+  /** Draw with the page's GPU device. Off, the view asks for its own, which finalize() destroys. */
+  shareDevice: boolean;
 }
 
 /** A scenegraph mark node as passed to mark draw functions. */
@@ -157,6 +160,8 @@ export type GPUVegaCanvasContext = GPUCanvasContext & {
   _markCache: Record<string, unknown>;
   /** The uniform block the mark being drawn uses, made on the first draw of a device. */
   _drawState?: DrawState;
+  /** This renderer's frame buffers, made again for a new device. */
+  _frameBuffers?: FrameBuffers;
 
   /** Traced and triangulated paths, keyed by the path and then its flatness and scale. */
   _pathCache: LruMap<string, Map<string, PathGeometry>>;
