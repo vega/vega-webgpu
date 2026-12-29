@@ -146,10 +146,11 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
       res.bufferManager,
     ));
 
+  const rows = (length: number) => res.bufferManager.instanceRows(length);
   const run = new DrawRun<SceneSymbolExt>(ctx._opaqueBackdrop, (symbols, runBlend) => {
     const shape = symbolShape(symbols[0]);
     if (shape === 'circle') {
-      const instanceBuffer = res.bufferManager.createInstanceBuffer(quadInstances(symbols, true));
+      const instanceBuffer = res.bufferManager.createInstanceBuffer(quadInstances(symbols, true, rows));
       ctx._renderQueue.enqueue({
         pipeline: res.circlePipelineFor(runBlend),
         drawCounts: [6, symbols.length],
@@ -167,7 +168,7 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
         undefined,
         runBlend,
       );
-      const instanceBuffer = res.bufferManager.createInstanceBuffer(quadInstances(symbols, false));
+      const instanceBuffer = res.bufferManager.createInstanceBuffer(quadInstances(symbols, false, rows));
       ctx._renderQueue.enqueue({
         pipeline,
         drawCounts: [6, symbols.length],
@@ -297,9 +298,10 @@ function drawShapeGroup(
   // through the one pipeline whatever the item asked for, so it never blended.
   const pipeline = res.shapePipelineFor(blend);
   const geom = getShapeGeometry(res, ctx, key, shape, size, first.strokeWidth ?? 1);
+  const rows = (length: number) => res.bufferManager.instanceRows(length);
 
   if (geom.fill && geom.fillCount > 0) {
-    const instances = instanceData(group, false);
+    const instances = instanceData(group, false, rows);
     if (instances.count > 0) {
       ctx._renderQueue.enqueue({
         pipeline,
@@ -312,7 +314,7 @@ function drawShapeGroup(
   }
 
   if (geom.stroke && geom.strokeCount > 0) {
-    const instances = instanceData(group, true);
+    const instances = instanceData(group, true, rows);
     if (instances.count > 0) {
       ctx._renderQueue.enqueue({
         pipeline,
@@ -360,9 +362,13 @@ function drawGradientSymbol(
 /** Words per triangulated shape instance: centre, colour as unorm16x4, angle. */
 const SHAPE_WORDS = 5;
 
-/** Instance rows for the items of a run that carry the paint being drawn. */
-function instanceData(group: SceneSymbolExt[], stroke: boolean): { data: Float32Array; count: number } {
-  const out = instanceScratch(group.length * SHAPE_WORDS);
+/** Instance rows for the items of a run that carry the paint being drawn, written into what `rows` hands out. */
+function instanceData(
+  group: SceneSymbolExt[],
+  stroke: boolean,
+  rows: (length: number) => Float32Array = instanceScratch,
+): { data: Float32Array; count: number } {
+  const out = rows(group.length * SHAPE_WORDS);
   const words = new Uint32Array(out.buffer, out.byteOffset, out.length);
   let count = 0;
   for (const item of group) {
@@ -423,10 +429,15 @@ const SDF_WORDS = 9;
 /**
  * Instance rows for the symbols drawn as one quad each: a circle, sized by its
  * radius, or a shape with a distance function, sized by its side and turned.
+ * Written into what `rows` hands out, which for a draw is the frame's upload.
  */
-function quadInstances(items: SceneSymbolExt[], circle: boolean): Float32Array {
+function quadInstances(
+  items: SceneSymbolExt[],
+  circle: boolean,
+  rows: (length: number) => Float32Array = instanceScratch,
+): Float32Array {
   const stride = circle ? CIRCLE_WORDS : SDF_WORDS;
-  const result = instanceScratch(items.length * stride);
+  const result = rows(items.length * stride);
   const words = new Uint32Array(result.buffer, result.byteOffset, result.length);
   for (let i = 0, len = items.length; i < len; i++) {
     const item = items[i];

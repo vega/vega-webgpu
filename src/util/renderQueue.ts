@@ -1,8 +1,9 @@
 import type { ClipRect } from '../types/context.js';
 import { layerMode } from './blend.js';
-import { uploadBuffer } from './bufferManager.js';
+import { bufferPool, uploadVertices } from './bufferManager.js';
 import { GeometryBatch } from './geometryBatch.js';
 import type { GpuTimer } from './gpuTimer.js';
+import { ArenaSlice, type VertexSource } from './uploadArena.js';
 import type { VertexBufferManager } from './vertexManager.js';
 
 export type DrawCounts = [vertexCount: number, instanceCount?: number, firstVertex?: number, firstInstance?: number];
@@ -10,7 +11,7 @@ export type DrawCounts = [vertexCount: number, instanceCount?: number, firstVert
 export interface QueueElement {
   pipeline: GPURenderPipeline;
   drawCounts: DrawCounts;
-  vertexBuffers: GPUBuffer[];
+  vertexBuffers: VertexSource[];
   bindGroups: GPUBindGroup[];
   clip?: ClipRect;
   /**
@@ -131,12 +132,7 @@ export class RenderQueue {
     if (info === null || values === null) {
       return;
     }
-    const data = uploadBuffer(
-      info.device,
-      'RenderBatch Instance Buffer',
-      values,
-      GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-    );
+    const data = uploadVertices(info.device, 'RenderBatch Instance Buffer', values);
     const instanceCount = values.length / info.vertexManager.getInstanceLength();
 
     this.enqueue({
@@ -161,6 +157,8 @@ export class RenderQueue {
     targets?: FrameTargets | null,
   ): void {
     this.flushBatch();
+    // the frame's rows go up in one write, before any draw binds a stretch of them
+    bufferPool(device).arena.flush();
     const queue = this.queue;
     this.queue = [];
     const commandEncoder = device.createCommandEncoder({ label: 'RenderQueue Encoder' });
@@ -333,7 +331,12 @@ function encodeDraw(
     state.pipeline = q.pipeline;
   }
   for (let i = 0; i < q.vertexBuffers.length; i++) {
-    passEncoder.setVertexBuffer(i, q.vertexBuffers[i]);
+    const source = q.vertexBuffers[i];
+    if (source instanceof ArenaSlice) {
+      passEncoder.setVertexBuffer(i, source.buffer, source.offset, source.size);
+    } else {
+      passEncoder.setVertexBuffer(i, source);
+    }
   }
   for (let i = 0; i < q.bindGroups.length; i++) {
     passEncoder.setBindGroup(i, q.bindGroups[i]);
