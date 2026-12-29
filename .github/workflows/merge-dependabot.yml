@@ -1,25 +1,45 @@
 name: Dependabot auto-merge
 on: pull_request
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
 
 jobs:
   dependabot:
     runs-on: ubuntu-latest
-    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.repository == 'vega/vega-webgpu'
+    # the actor check too, so a commit someone else pushed onto a dependabot
+    # branch is never approved for them
+    if: >-
+      github.repository == 'vega/vega-webgpu' && github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]'
+    permissions:
+      contents: write
+      pull-requests: write
     steps:
       - name: Dependabot metadata
         id: metadata
         uses: dependabot/fetch-metadata@v3
         with:
           github-token: '${{ secrets.GITHUB_TOKEN }}'
-      # Auto-merge waits for the required checks, so a bump only goes in once
-      # the render tests pass. Majors wait for a person.
-      - name: Enable auto-merge for Dependabot PRs
-        if: steps.metadata.outputs.update-type == 'version-update:semver-patch' || steps.metadata.outputs.update-type == 'version-update:semver-minor'
-        run: gh pr merge --auto --squash "$PR_URL"
+      # a bump inside the range of package.json only changes package-lock.json,
+      # a jump changes package.json too and waits for a person
+      - name: Check that the bump stays in range
+        id: range
+        run: |
+          if gh pr diff --name-only "$PR_URL" | grep -qx 'package.json'; then
+            echo "in-range=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "in-range=true" >> "$GITHUB_OUTPUT"
+          fi
         env:
-          PR_URL: ${{github.event.pull_request.html_url}}
-          GH_TOKEN: ${{secrets.GITHUB_TOKEN}}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # main needs one approval, and auto-merge still waits for the required
+      # checks, so a bump only goes in once the render tests pass
+      - name: Approve and turn on auto-merge
+        if: >-
+          steps.range.outputs.in-range == 'true' && (steps.metadata.outputs.update-type == 'version-update:semver-patch' || steps.metadata.outputs.update-type == 'version-update:semver-minor')
+        run: |
+          gh pr review --approve "$PR_URL"
+          gh pr merge --auto --squash "$PR_URL"
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
