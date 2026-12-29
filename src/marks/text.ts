@@ -241,9 +241,10 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
   const exact = allowed && (settling || res.exact);
   let deferred = false;
   res.atlas.begin();
-  // Atlas coordinates stay in pixels until the batch closes, since begin may
-  // have resized it and every slot in a batch shares one size.
+  // Atlas coordinates are filled in from the slots once the batch closes: a
+  // label that does not fit grows the atlas, which moves every slot.
   const packed: number[] = [];
+  const slots: GlyphSlot[] = [];
   // which labels draw together, recorded as they pack and drawn once the atlas
   // has its final size
   const runs: { blend: string; first: number; count: number }[] = [];
@@ -267,22 +268,9 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
     if (placed) {
       const { slot } = placed;
       const [x1, y1, x2, y2] = labelRect(vb, dpi, item, slot, driftShift(ctx, item, vb, placed.turn, drift));
-      run.add(packed.length / LABEL_STRIDE, blend);
-      packed.push(
-        x1,
-        y1,
-        x2,
-        y2,
-        slot.x,
-        slot.y,
-        slot.x + slot.physWidth,
-        slot.y + slot.physHeight,
-        ax,
-        ay,
-        placed.turn[0],
-        placed.turn[1],
-        opacity,
-      );
+      run.add(slots.length, blend);
+      slots.push(slot);
+      packed.push(x1, y1, x2, y2, 0, 0, 0, 0, ax, ay, placed.turn[0], placed.turn[1], opacity);
       continue;
     }
 
@@ -308,7 +296,9 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
 
   const t0 = performance.now();
   res.atlas.flush();
-  if (!settling && performance.now() - t0 > UPLOAD_BUDGET_MS) {
+  // Growing uploads every label in the atlas, which the next draw will not.
+  // A repack at the largest size can come every frame, so that one counts.
+  if (!settling && !res.atlas.grew && performance.now() - t0 > UPLOAD_BUDGET_MS) {
     res.exact = false;
   }
   if (deferred) {
@@ -316,11 +306,13 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
   }
 
   const size = res.atlas.size;
-  for (let i = 0; i < packed.length; i += LABEL_STRIDE) {
-    packed[i + 4] /= size;
-    packed[i + 5] /= size;
-    packed[i + 6] /= size;
-    packed[i + 7] /= size;
+  for (let i = 0; i < slots.length; i++) {
+    const slot = slots[i];
+    const at = i * LABEL_STRIDE + 4;
+    packed[at] = slot.x / size;
+    packed[at + 1] = slot.y / size;
+    packed[at + 2] = (slot.x + slot.physWidth) / size;
+    packed[at + 3] = (slot.y + slot.physHeight) / size;
   }
 
   if (packed.length === 0 && oversized.length === 0) {
