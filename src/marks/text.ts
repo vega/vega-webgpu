@@ -241,8 +241,8 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
   const exact = allowed && (settling || res.exact);
   let deferred = false;
   res.atlas.begin();
-  // Atlas coordinates are filled in from the slots once the batch closes: a
-  // label that does not fit grows the atlas, which moves every slot.
+  // Atlas coordinates are filled in from the slots once the batch closes: the
+  // room made for a label that does not fit moves every slot.
   const packed: number[] = [];
   const slots: GlyphSlot[] = [];
   // which labels draw together, recorded as they pack and drawn once the atlas

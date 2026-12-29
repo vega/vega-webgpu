@@ -212,3 +212,75 @@ test('the atlas moves each label with its slot when it packs them again', async 
   expect(out.replaced, 'two repacks to grow and one at the largest size').toBe(3);
   expect(out.misplaced, 'labels whose pixels are not where their slot says').toEqual([]);
 });
+
+/**
+ * A thousand labels take about three fifths of the largest atlas. Drawn again
+ * frame after frame, they used to clear it every frame: a clear empties it, the
+ * next frame packs all of them again, and that looked like a batch the space
+ * left could not take. Labels that are new every frame, like exact rotated text
+ * while the view turns or data that changes, still need the room.
+ */
+test('the atlas keeps the same labels from frame to frame once they fill it', async ({ page }) => {
+  await page.goto(harnessUrl('spec', 'bar'));
+  await waitForRender(page);
+
+  const out = await page.evaluate(() => {
+    interface Atlas {
+      begin(): void;
+      find(key: string): unknown;
+      alloc(key: string, metrics: unknown): unknown;
+      flush(): void;
+      readonly texture: GPUTexture;
+      readonly size: number;
+    }
+    type AtlasCtor = new (device: GPUDevice, release: (texture: GPUTexture) => void) => Atlas;
+    const renderer = (
+      window as unknown as {
+        view: { _renderer: { device(): GPUDevice; _ctx: { _markCache: { text: { atlas: Atlas } } } } };
+      }
+    ).view._renderer;
+    const Atlas = renderer._ctx._markCache.text.atlas.constructor as AtlasCtor;
+    const released: GPUTexture[] = [];
+    const atlas = new Atlas(renderer.device(), texture => released.push(texture));
+    const metrics = { physWidth: 100, physHeight: 25, anchorTexX: 0, anchorTexY: 0 };
+
+    // a frame as the text mark draws one: labels it holds already are found, the rest packed
+    const frame = (keys: string[]) => {
+      const before = released.length;
+      atlas.begin();
+      let refused = 0;
+      for (const key of keys) {
+        if (!atlas.find(key) && !atlas.alloc(key, metrics)) {
+          refused++;
+        }
+      }
+      atlas.flush();
+      return { cleared: released.length - before, refused };
+    };
+    const labels = (name: string) => Array.from({ length: 1000 }, (_, i) => `${name} ${i}`);
+
+    const same = Array.from({ length: 6 }, () => frame(labels('same')));
+    const fresh = Array.from({ length: 4 }, (_, f) => frame(labels(`frame ${f}`)));
+    const size = atlas.size;
+    for (const texture of [...released, atlas.texture]) {
+      texture.destroy();
+    }
+    return { same, fresh, size };
+  });
+
+  expect(out.size).toBe(2048);
+  expect(
+    out.same.map(f => f.refused),
+    'the same labels fit the atlas every frame',
+  ).toEqual([0, 0, 0, 0, 0, 0]);
+  // the first frame grows the atlas twice, and the second still clears once for what the first one packed
+  expect(
+    out.same.slice(2).map(f => f.cleared),
+    'the same labels again should not clear the atlas',
+  ).toEqual([0, 0, 0, 0]);
+  // the first new frame comes without warning and drops the labels it does not use, the rest clear first
+  expect(
+    out.fresh.map(f => f.refused),
+    'labels new every frame should find room',
+  ).toEqual([0, 0, 0, 0]);
+});

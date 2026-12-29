@@ -7,6 +7,11 @@ export interface GlyphSlot extends GlyphMetrics {
   y: number;
 }
 
+/** A slot and the last batch that looked it up or packed it. */
+interface Packed extends GlyphSlot {
+  batch: number;
+}
+
 /** Transparent gap between packed labels, so filtering cannot reach a neighbour. */
 const PAD = 1;
 const INITIAL_SIZE = 512;
@@ -23,21 +28,28 @@ const MAX_SIZE = 2048;
  * the one it replaces stays alive until the frame is submitted, so only the
  * batch currently being packed (which shares one bind group) has to be
  * protected. A repack moves that batch's slots too, so it reads where they are
- * once it closes, not when it asked for them.
+ * once it closes, not when it asked for them. Dropping slots only ever drops
+ * ones that batch has not used.
  */
 export class TextAtlas {
   private readonly _max: number;
   private _canvas: HTMLCanvasElement;
   private _c2d: CanvasRenderingContext2D;
-  private readonly _slots = new Map<string, GlyphSlot>();
+  private _slots = new Map<string, Packed>();
+  /** Slots the last clear or eviction dropped. Packing one of them again is no new label. */
+  private _dropped: ReadonlyMap<string, unknown> = new Map();
   private _texture: GPUTexture;
   private _shelves: Shelves;
   private _dirty: [x0: number, y0: number, x1: number, y1: number] | null = null;
   private _spilled = false;
+  private _batch = 0;
   /** This batch made the atlas larger. */
   private _grew = false;
   /** This batch packed the slots again at the largest size, which it does once at most. */
   private _tightened = false;
+  /** This batch dropped the slots it did not use, which it does once at most. */
+  private _evicted = false;
+  /** Area of the labels this batch packed that the atlas did not hold before. */
   private _batchArea = 0;
   private _lastBatchArea = 0;
 
@@ -74,17 +86,19 @@ export class TextAtlas {
   }
 
   /**
-   * Starts a batch of lookups that will share one bind group. A batch that runs
-   * out of room repacks the atlas itself and keeps every slot, larger while it
-   * can grow. Dropping slots would take the ones the batch already placed too,
-   * so at the largest size the atlas is cleared here instead, when the last
-   * batch of this size would not fit in what is left.
+   * Starts a batch of lookups that will share one bind group. At the largest
+   * size the atlas is cleared first when the new labels of the last batch would
+   * not fit in what is left, which is cheaper than making room halfway through.
+   * Labels a clear dropped that come back are not new, or a frame that packs
+   * them all again would clear the atlas for the next one, and so on.
    */
   begin(): void {
     this._lastBatchArea = this._batchArea;
     this._batchArea = 0;
+    this._batch++;
     this._grew = false;
     this._tightened = false;
+    this._evicted = false;
     if (this.size < this._max) {
       return;
     }
@@ -97,35 +111,39 @@ export class TextAtlas {
 
   /** Slot for a label already packed. */
   find(key: string): GlyphSlot | undefined {
-    return this._slots.get(key);
+    const slot = this._slots.get(key);
+    if (slot) {
+      slot.batch = this._batch;
+    }
+    return slot;
   }
 
   /**
-   * Reserves space for a label. When there is none left the atlas doubles, and
-   * at the largest size it packs what it holds again tallest first, once a
-   * batch, which leaves less room between the shelves than the order the
-   * labels came in. Returns null when the label does not fit even so, and the
-   * caller falls back to a texture of its own.
+   * Reserves space for a label. When there is none left the atlas doubles. At
+   * the largest size it packs what it holds again tallest first, which leaves
+   * less room between the shelves than the order the labels came in, and then
+   * drops the slots this batch has not used, each once a batch. Returns null
+   * when the label does not fit even so, and the caller falls back to a texture
+   * of its own.
    */
   alloc(key: string, metrics: GlyphMetrics): GlyphSlot | null {
     const { physWidth: w, physHeight: h } = metrics;
-    // larger than the largest atlas, so neither growing nor clearing helps
+    // larger than the largest atlas, so no room made helps
     if (w + PAD > this._max || h + PAD > this._max) {
       return null;
     }
     let placed = this._shelves.place(w, h);
-    while (!placed && (this.size < this._max || !this._tightened)) {
-      if (!this._repack(Math.min(this.size * 2, this._max))) {
-        break;
-      }
+    while (!placed && this._makeRoom()) {
       placed = this._shelves.place(w, h);
     }
     if (!placed) {
       this._spilled = true;
       return null;
     }
-    this._batchArea += w * h;
-    const slot: GlyphSlot = { ...metrics, x: placed[0], y: placed[1] };
+    if (!this._dropped.has(key)) {
+      this._batchArea += w * h;
+    }
+    const slot: Packed = { ...metrics, x: placed[0], y: placed[1], batch: this._batch };
     this._slots.set(key, slot);
     this._markDirty(slot.x, slot.y, slot.x + w, slot.y + h);
     return slot;
@@ -142,19 +160,44 @@ export class TextAtlas {
     uploadImage(this._device, this._canvas, this._texture, x1 - x0, y1 - y0, [x0, y0]);
   }
 
+  /** One more way to make room for a label, or false when none is left. */
+  private _makeRoom(): boolean {
+    if (this.size < this._max) {
+      return this._repack(Math.min(this.size * 2, this._max), false);
+    }
+    if (!this._tightened) {
+      this._tightened = true;
+      if (this._repack(this.size, false)) {
+        return true;
+      }
+    }
+    if (!this._evicted) {
+      this._evicted = true;
+      return this._repack(this.size, true);
+    }
+    return false;
+  }
+
   /**
-   * Packs every slot into a new atlas of `size`, tallest first, copying the
+   * Packs the slots into a new atlas of `size`, tallest first, copying the
    * pixels across rather than drawing the labels again. Packed that way, a set
    * that fitted at half the size always fits. At the same size it might not,
    * or might leave no more room than before, and then nothing changes and this
-   * returns false.
+   * returns false. `evict` keeps only the slots this batch has used, and is
+   * false when that would drop none.
    */
-  private _repack(size: number): boolean {
+  private _repack(size: number, evict: boolean): boolean {
     const same = size === this.size;
-    if (same) {
-      this._tightened = true;
+    let entries = [...this._slots];
+    if (evict) {
+      const kept = entries.filter(([, slot]) => slot.batch === this._batch);
+      if (kept.length === entries.length) {
+        return false;
+      }
+      entries = kept;
     }
-    const slots = [...this._slots.values()].sort((a, b) => b.physHeight - a.physHeight);
+    entries.sort(([, a], [, b]) => b.physHeight - a.physHeight);
+    const slots = entries.map(([, slot]) => slot);
     const shelves = new Shelves(size);
     const spots: [x: number, y: number][] = [];
     for (const slot of slots) {
@@ -164,8 +207,12 @@ export class TextAtlas {
       }
       spots.push(spot);
     }
-    if (same && shelves.bottom >= this._shelves.bottom) {
+    if (same && !evict && shelves.bottom >= this._shelves.bottom) {
       return false;
+    }
+    if (evict) {
+      this._dropped = this._slots;
+      this._slots = new Map(entries);
     }
 
     const old = this._canvas;
@@ -191,7 +238,8 @@ export class TextAtlas {
     this._c2d.setTransform(1, 0, 0, 1, 0, 0);
     this._c2d.clearRect(0, 0, this.size, this.size);
     this._startPacking(new Shelves(this.size));
-    this._slots.clear();
+    this._dropped = this._slots;
+    this._slots = new Map();
     this._spilled = false;
   }
 
