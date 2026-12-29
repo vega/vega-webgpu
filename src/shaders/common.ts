@@ -63,7 +63,30 @@ const SOURCE_COLOR: Record<string, string> = {
   lighten: 'vec4<f32>(c.rgb * c.a, c.a)',
 };
 
-function fragmentEntry(entryPoint: string, colorFn: string): string {
+/**
+ * The variant a mark is built with when it draws into a blend layer. It draws
+ * like `normal`, and leaves the clip to the composite that folds the layer back
+ * in (shaders/blendComposite.ts): an operator that erases needs the mark's own
+ * alpha, and weighting the layer by the clip as well would square it.
+ */
+export const LAYER_BLEND = 'layer';
+
+function fragmentEntry(entryPoint: string, colorFn: string, clipped: boolean): string {
+  if (!clipped) {
+    // The coverage is not applied, only read. A pipeline with a default layout
+    // drops a binding nothing reads, and the mark's bind group carries the clip
+    // mask either way, so without the read WebGPU rejects the group and the
+    // whole frame with it.
+    return `@fragment
+fn ${entryPoint}(in: VertexOutput) -> @location(0) vec4<f32> {
+    _ = clipCoverage(in.pos.xy);
+    let c = ${colorFn}(in);
+    if c.a <= 0.0 {
+        discard;
+    }
+    return blendAdjust(c);
+}`;
+  }
   return `@fragment
 fn ${entryPoint}(in: VertexOutput) -> @location(0) vec4<f32> {
     let clipCov = clipCoverage(in.pos.xy);
@@ -91,7 +114,7 @@ fn ${entryPoint}(in: VertexOutput) -> @location(0) vec4<f32> {
  * clip path. Cutting on a test instead leaves the corner stepped, which reads
  * 93 against canvas where the fraction reads 25.
  */
-const INSIDE_CLIP = `fn clipCoverage(p: vec2<f32>) -> f32 {
+export const CLIP_COVERAGE = `fn clipCoverage(p: vec2<f32>) -> f32 {
     var cov = 1.0;
     // A clip that is a path is a mask rather than a box. It is single sampled
     // and the frame may not be, so it is read by whole texel at the pixel
@@ -136,12 +159,20 @@ const INSIDE_CLIP = `fn clipCoverage(p: vec2<f32>) -> f32 {
  * The discard is not an optimization. Marks grow their geometry past the shape
  * so an analytic edge is not clipped, and those empty fragments still change
  * the destination under a multiply or a min.
+ *
+ * `clipCoverage` stays in the layer variant too, since a mask entry beside the
+ * colour ones still reads it.
  */
 export function fragmentTail(blend: string, entries: Record<string, string> = DEFAULT_ENTRY): string {
   const prelude = `fn blendAdjust(c: vec4<f32>) -> vec4<f32> {
     return ${SOURCE_COLOR[blend] ?? SOURCE_COLOR.normal};
 }`;
-  return [INSIDE_CLIP, prelude, ...Object.entries(entries).map(([name, fn]) => fragmentEntry(name, fn))].join('\n\n');
+  const clipped = blend !== LAYER_BLEND;
+  return [
+    CLIP_COVERAGE,
+    prelude,
+    ...Object.entries(entries).map(([name, fn]) => fragmentEntry(name, fn, clipped)),
+  ].join('\n\n');
 }
 
 const DEFAULT_ENTRY = { main_fragment: 'fragmentColor' };

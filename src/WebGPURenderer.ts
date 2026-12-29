@@ -522,7 +522,7 @@ export default class WebGPURenderer extends Renderer {
     }
 
     this._applySampleCount(ctx);
-    this._queue.startFrame((blendMode, clip) => blendCompositeElement(ctx, device, blendMode, clip));
+    this._queue.startFrame((blendMode, layered) => blendCompositeElement(ctx, device, blendMode, layered));
 
     const o = this._origin;
     const w = this._width;

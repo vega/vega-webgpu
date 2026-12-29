@@ -1,4 +1,4 @@
-import { UNPREMULTIPLY } from './common.js';
+import { CLIP_COVERAGE, UNPREMULTIPLY, uniformBlock } from './common.js';
 
 /**
  * What a mode does, as the CSS compositing spec writes it.
@@ -122,6 +122,13 @@ fn setSat(c: vec3<f32>, s: f32) -> vec3<f32> {
  *
  * The mark is drawn into a layer of its own instead, the frame is copied out
  * beneath it, and this evaluates the formula on the two and replaces the pixel.
+ *
+ * The clip the mark sits in is applied here and not by the mark, which draws
+ * into the layer unclipped. Canvas clips the result of the composite, so where
+ * the clip covers a fraction of a pixel the result goes that far from the frame
+ * towards the composite. An operator that erases changes the frame where the
+ * source is absent, and only the clip keeps that inside a clip path rather
+ * than the box the scissor rect cuts.
  */
 export const blendCompositeShader = (blend: string): string => {
   const mode = MODES[blend] ?? MODES.normal;
@@ -130,15 +137,19 @@ ${BLEND_HELPERS}
 
 ${UNPREMULTIPLY}
 
-@group(0) @binding(0) var layerTexture: texture_2d<f32>;
-@group(0) @binding(1) var backdropTexture: texture_2d<f32>;
+${uniformBlock()}
+
+${CLIP_COVERAGE}
+
+@group(1) @binding(0) var layerTexture: texture_2d<f32>;
+@group(1) @binding(1) var backdropTexture: texture_2d<f32>;
 
 struct VertexOutput {
   @builtin(position) pos: vec4<f32>,
 }
 
-// One triangle over the whole frame, which needs no uniforms of its own. What
-// the layer does not cover is discarded, so the reach is the mark's either way.
+// One triangle over the whole frame. What the layer does not cover is
+// discarded, so the reach is the mark's either way.
 @vertex
 fn main_vertex(@builtin(vertex_index) vertexIndex: u32) -> VertexOutput {
     var corners = array(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
@@ -149,6 +160,10 @@ fn main_vertex(@builtin(vertex_index) vertexIndex: u32) -> VertexOutput {
 
 @fragment
 fn main_fragment(in: VertexOutput) -> @location(0) vec4<f32> {
+    let clipCov = clipCoverage(in.pos.xy);
+    if clipCov <= 0.0 {
+        discard;
+    }
     let at = vec2<i32>(in.pos.xy);
     // both premultiplied, which is what the frame holds
     let src = textureLoad(layerTexture, at, 0);
@@ -169,7 +184,8 @@ ${
     let csp = (1.0 - ba) * cs + ba * (${mode.blend ?? 'cs'});
     let fa = ${mode.fa ?? '1.0'};
     let fb = ${mode.fb ?? '1.0 - sa'};
-    return vec4<f32>(sa * fa * csp + fb * dst.rgb, sa * fa + ba * fb);
+    let out = vec4<f32>(sa * fa * csp + fb * dst.rgb, sa * fa + ba * fb);
+    return mix(dst, out, clipCov);
 }
 `;
 };

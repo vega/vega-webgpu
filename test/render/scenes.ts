@@ -122,18 +122,6 @@ export interface SkippedScene {
 }
 
 export const skippedScenes: Record<string, SkippedScene> = {
-  'clip-path-erase': {
-    milestone: '2.1.0',
-    summary: 'an erasing compositing operator inside a clip path erases the box of the path',
-    reason:
-      'five of the Porter Duff operators do something to the frame where the source is absent, so ' +
-      'their composite runs on every pixel it is scissored to rather than discarding them, and a ' +
-      'clip path is only its box to a scissor rect. canvas erases inside the path alone, which ' +
-      'reads 7.330% of pixels, a 69.9% worst tile, a signed mean of 22.08 and a worst block of ' +
-      '180.3 against this. Confining it wants the clip applied by the composite rather than by ' +
-      'the mark that fills the layer, since the layer alpha already carries the coverage and ' +
-      'applying it twice squares it. Tracked in vega/vega-webgpu#33, see README.md.',
-  },
   'gradient-diagonal': {
     milestone: 'upstream',
     summary: 'canvas draws a diagonal ramp as a pattern at the group origin and leaves marks blank',
