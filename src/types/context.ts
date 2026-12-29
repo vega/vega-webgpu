@@ -102,6 +102,20 @@ export interface GPUVegaScene {
   /** vega's z-order memo, which sceneVisit reads and refreshes. */
   zdirty?: boolean;
   zitems?: SceneItem[];
+  /** When `dirty()` last reported one of its items. */
+  _changed?: number;
+}
+
+/**
+ * Which items changed since the last frame, read off the stamps `dirty()`
+ * leaves. An item stamped after `since` changed. `since` is -1 when the frame
+ * cannot know, and every mark is built from its items again. A mark that holds
+ * its instances records `now`, and may rely on them next frame only if that
+ * frame's `since` is this `now`, which means the mark drew in the frame before.
+ */
+export interface FrameChanges {
+  since: number;
+  now: number;
 }
 
 /**
@@ -155,6 +169,8 @@ export type GPUVegaCanvasContext = GPUCanvasContext & {
   _pipelineCache: Record<string, GPURenderPipeline>;
   /** Per-mark GPU resources (pipelines, buffers), keyed by mark type. */
   _markCache: Record<string, unknown>;
+  /** What changed since the frame before, see FrameChanges. */
+  _changes: FrameChanges;
   /** The uniform block the mark being drawn uses, made on the first draw of a device. */
   _drawState?: DrawState;
 
