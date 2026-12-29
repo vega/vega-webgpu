@@ -14,7 +14,6 @@ import {
   enqueueDraw,
   enqueueOutline,
   getMarkResources,
-  instanceScratch,
   markItems,
   blendPipelines,
   whiteCarrier,
@@ -112,7 +111,8 @@ export class BoxPainter {
   }
 
   private enqueue(boxes: SceneRectExt[], ramp: Ramp | null, blend: string): void {
-    const instances = this.res.bufferManager.createInstanceBuffer(rectAttributes(boxes, ramp !== null));
+    const rows = (length: number) => this.res.bufferManager.instanceRows(length);
+    const instances = this.res.bufferManager.createInstanceBuffer(rectAttributes(boxes, ramp !== null, rows));
     enqueueDraw(this.fill, ramp, blend, [6, boxes.length], [this.res.geometryBuffer, instances]);
   }
 }
@@ -142,8 +142,12 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
 /** Floats per rect instance: box, fill, stroke, stroke width, four radii. */
 const RECT_STRIDE = 17;
 
-export function rectAttributes(items: SceneItem[], whiteGradientFill = false): Float32Array {
-  const out = instanceScratch(items.length * RECT_STRIDE);
+export function rectAttributes(
+  items: SceneItem[],
+  whiteGradientFill: boolean,
+  rows: (length: number) => Float32Array,
+): Float32Array {
+  const out = rows(items.length * RECT_STRIDE);
   for (let i = 0, len = items.length; i < len; i++) {
     const item = items[i] as SceneRectExt;
     const {

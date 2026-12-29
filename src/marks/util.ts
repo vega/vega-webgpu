@@ -24,6 +24,7 @@ import type { SceneGroupExt, SceneRectExt, SceneItem } from '../types/scene.js';
 import { Color, isGradient, type RGBA } from '../util/color.js';
 import { createGradientBindGroup, getGradientResources } from '../util/gradient.js';
 import { DrawState } from '../util/drawState.js';
+import type { VertexSource } from '../util/uploadArena.js';
 import { LruMap } from '../util/lru.js';
 import type { SceneColor, SceneGradient } from '../types/scene.js';
 import type WebGPURenderer from '../WebGPURenderer.js';
@@ -341,11 +342,12 @@ export function targetOf(
 }
 
 /**
- * One scratch array every instance builder writes into, so a mark does not
- * mint a new one each frame. createInstanceBuffer copies through writeBuffer
- * before it returns, so the next builder is free to overwrite it. At 300k
- * symbols this is 13.7 MB a frame that no longer has to be allocated and
- * collected. A batched draw holds its chunk instead, so it keeps its own.
+ * One scratch array an instance builder writes into when it is not handed the
+ * frame's upload, so a mark does not mint a new one each frame.
+ * createInstanceBuffer copies it into the upload before it returns, so the
+ * next builder is free to overwrite it. At 300k symbols this is 13.7 MB a frame
+ * that no longer has to be allocated and collected. A batched draw holds its
+ * chunk instead, so it keeps its own.
  */
 let scratch = new Float32Array(0);
 
@@ -389,7 +391,7 @@ export function enqueueDraw(
   ramp: Ramp | null,
   blend: string,
   drawCounts: DrawCounts,
-  vertexBuffers: GPUBuffer[],
+  vertexBuffers: VertexSource[],
 ): void {
   const { ctx, device } = target;
   const pipeline = ramp ? target.gradientPipelineFor(blend) : target.pipelineFor(blend);

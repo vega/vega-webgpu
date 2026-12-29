@@ -14,7 +14,6 @@ import {
   type OutlinePipelines,
   enqueueOutline,
   getMarkResources,
-  instanceScratch,
   markItems,
   blendPipelines,
   segmentInstances,
@@ -111,8 +110,9 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
 
   const outlineTarget = targetOf(ctx, device, res.outline.name, res.outline, res.bufferManager);
 
+  const rows = (length: number) => res.bufferManager.instanceRows(length);
   const run = new DrawRun<SceneRule>(ctx._opaqueBackdrop, (rules, blend) => {
-    const instanceBuffer = res.bufferManager.createInstanceBuffer(createAttributes(rules));
+    const instanceBuffer = res.bufferManager.createInstanceBuffer(createAttributes(rules, rows));
     ctx._renderQueue.enqueue({
       pipeline: res.pipelineFor(blend),
       drawCounts: [6, rules.length],
@@ -169,8 +169,8 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
 /** Floats per rule instance: corner, size, colour, and the offset a half stroke takes. */
 const RULE_STRIDE = 10;
 
-function createAttributes(items: SceneRule[]): Float32Array {
-  const out = instanceScratch(items.length * RULE_STRIDE);
+function createAttributes(items: SceneRule[], rows: (length: number) => Float32Array): Float32Array {
+  const out = rows(items.length * RULE_STRIDE);
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
     const { stroke, strokeWidth = 1, opacity = 1, strokeOpacity = 1 } = item;
