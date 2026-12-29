@@ -16,10 +16,19 @@ export class DrawRun<T> {
     private readonly draw: (items: T[], blend: string) => void,
   ) {}
 
-  add(item: T, blend: string, key?: unknown): void {
+  /**
+   * Draws the open run unless an item with this blend and key can join it. A
+   * mark that writes what its draw needs as the items come calls this before
+   * it writes an item, so what it writes lands in the run the item joins.
+   */
+  admit(blend: string, key?: unknown): void {
     if (this.items.length > 0 && (blend !== this.blend || key !== this.key)) {
       this.flush();
     }
+  }
+
+  add(item: T, blend: string, key?: unknown): void {
+    this.admit(blend, key);
     this.blend = blend;
     this.key = key;
     this.items.push(item);

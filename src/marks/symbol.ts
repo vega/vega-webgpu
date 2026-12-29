@@ -35,6 +35,7 @@ import {
   type Ramp,
 } from './util.js';
 import { DrawRun } from '../util/drawRun.js';
+import { InstanceRows } from '../util/instanceRows.js';
 
 const drawName = 'Symbol';
 // Bounds the triangulated-shape cache. `size` is continuous, so a size-encoded
@@ -74,18 +75,18 @@ function getResources(device: GPUDevice, ctx: GPUVegaCanvasContext, vb: Bounds):
     const circleVertexManager = new VertexBufferManager(
       ['float32x2'], // position
       // center, radius, fill color, stroke color, stroke width
-      ['float32x2', 'float32', 'float32x4', 'float32x4', 'float32'],
+      ['float32x2', 'float32', 'unorm16x4', 'unorm16x4', 'float32'],
     );
     const circlePipelineFor = blendPipelines(ctx, device, drawName, drawName, circleVertexManager);
     const shapeVertexManager = new VertexBufferManager(
       ['float32x2'], // geometry position (centered on origin)
-      ['float32x2', 'float32x4', 'float32'], // instance center, color, angle
+      ['float32x2', 'unorm16x4', 'float32'], // instance center, color, angle
     );
     const shapePipelineFor = blendPipelines(ctx, device, `${drawName}Shape`, 'SymbolShape', shapeVertexManager);
     const sdfVertexManager = new VertexBufferManager(
       ['float32x2'], // unit quad position
       // center, size, fill color, stroke color, stroke width, angle
-      ['float32x2', 'float32', 'float32x4', 'float32x4', 'float32', 'float32'],
+      ['float32x2', 'float32', 'unorm16x4', 'unorm16x4', 'float32', 'float32'],
     );
     // One square for both the circle and the sdf quads: nothing culls, so the
     // winding the two used to differ by was never observable.
@@ -146,42 +147,59 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
       res.bufferManager,
     ));
 
-  const run = new DrawRun<SceneSymbolExt>(ctx._opaqueBackdrop, (symbols, runBlend) => {
-    const shape = symbolShape(symbols[0]);
+  // A quad's row is written as its item joins the run, so the items are walked
+  // once. At 800k circles a second walk in the draw cost as much as the rows.
+  quadRows.begin(items.length * SDF_WORDS);
+  const run = new DrawRun<SceneSymbolExt>(
+    ctx._opaqueBackdrop,
+    (symbols, runBlend) => {
+      const shape = symbolShape(symbols[0]);
+      if (shape === 'circle') {
+        const instanceBuffer = res.bufferManager.createInstanceBuffer(quadRows.take());
+        ctx._renderQueue.enqueue({
+          pipeline: res.circlePipelineFor(runBlend),
+          drawCounts: [6, symbols.length],
+          vertexBuffers: [res.quadGeometry, instanceBuffer],
+          bindGroups: [uniforms],
+          clip: ctx._clip,
+        });
+      } else if (hasSdf(shape)) {
+        const pipeline = markPipeline(
+          ctx,
+          device,
+          `${drawName}Sdf ${shape}`,
+          `SymbolSdf:${shape}`,
+          res.sdfVertexManager,
+          undefined,
+          runBlend,
+        );
+        const instanceBuffer = res.bufferManager.createInstanceBuffer(quadRows.take());
+        ctx._renderQueue.enqueue({
+          pipeline,
+          drawCounts: [6, symbols.length],
+          vertexBuffers: [res.quadGeometry, instanceBuffer],
+          bindGroups: [uniforms],
+          clip: ctx._clip,
+        });
+      } else {
+        drawShapeGroup(ctx, res, uniforms, runBlend, symbols);
+      }
+    },
+  );
+  const join = (item: SceneSymbolExt, blend: string, shape: string) => {
+    const key = runKey(item, shape);
+    run.admit(blend, key);
     if (shape === 'circle') {
-      const instanceBuffer = res.bufferManager.createInstanceBuffer(quadInstances(symbols, true));
-      ctx._renderQueue.enqueue({
-        pipeline: res.circlePipelineFor(runBlend),
-        drawCounts: [6, symbols.length],
-        vertexBuffers: [res.quadGeometry, instanceBuffer],
-        bindGroups: [uniforms],
-        clip: ctx._clip,
-      });
+      writeQuad(item, true);
     } else if (hasSdf(shape)) {
-      const pipeline = markPipeline(
-        ctx,
-        device,
-        `${drawName}Sdf ${shape}`,
-        `SymbolSdf:${shape}`,
-        res.sdfVertexManager,
-        undefined,
-        runBlend,
-      );
-      const instanceBuffer = res.bufferManager.createInstanceBuffer(quadInstances(symbols, false));
-      ctx._renderQueue.enqueue({
-        pipeline,
-        drawCounts: [6, symbols.length],
-        vertexBuffers: [res.quadGeometry, instanceBuffer],
-        bindGroups: [uniforms],
-        clip: ctx._clip,
-      });
-    } else {
-      drawShapeGroup(ctx, res, uniforms, runBlend, symbols);
+      writeQuad(item, false);
     }
-  });
+    run.add(item, blend, key);
+  };
 
   for (const item of items) {
     const blend = blendKey(item.blend);
+    const shape = symbolShape(item);
     // A dashed outline cannot come from a shader that draws the whole ring, so
     // the shape is walked and dashed. The fill still goes through the normal
     // run, with the stroke taken off it so it is not drawn solid underneath.
@@ -190,7 +208,7 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
     // stroke takes the same walk a dash does, and so does a join it cannot draw.
     const strokeRamp = rampOf(item.stroke, item.bounds);
     const fillRamp = rampOf(item.fill, item.bounds);
-    if (dash || strokeRamp || walksJoin(item)) {
+    if (dash || strokeRamp || walksJoin(item, shape)) {
       run.flush();
       // The fill first, which is the order canvas paints them in. Drawn after
       // the dash it covers the inner half of every run.
@@ -198,7 +216,7 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
       if (fillRamp) {
         drawGradientSymbol(ctx, gradientTarget(), filled, fillRamp, blend);
       } else if (item.fill) {
-        run.add(filled, blend, runKey(filled));
+        join(filled, blend, shape);
         run.flush();
       }
       drawSymbolOutline(ctx, outlineTarget(), item, blend, dash, strokeRamp);
@@ -210,7 +228,7 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
       drawGradientSymbol(ctx, gradientTarget(), item, fillRamp, blend);
       continue;
     }
-    run.add(item, blend, runKey(item));
+    join(item, blend, shape);
   }
   run.flush();
 }
@@ -224,8 +242,7 @@ const symbolShape = (item: SceneSymbolExt): string => item.shape || 'circle';
  * item's limit would cut. Not the triangulated mesh, whose bevel on a wedge
  * sticks out of its base.
  */
-function walksJoin(item: SceneSymbolExt): boolean {
-  const shape = symbolShape(item);
+function walksJoin(item: SceneSymbolExt, shape: string): boolean {
   if (!hasSdf(shape) || !strokeWidthOf(item)) {
     return false;
   }
@@ -237,11 +254,10 @@ const symbolSize = (item: SceneSymbolExt): number => item.size ?? 64;
 /**
  * What a symbol shares a draw on, beside its blend. A circle and a shape with a
  * distance function are one instanced quad each, so a run can hold any mix of
- * sizes, stroke widths and angles. A triangulated shape shares its geometry
- * buffer, so those have to agree as well.
+ * sizes, stroke widths and angles, and the key is the shape alone. A
+ * triangulated shape shares its geometry buffer, so those have to agree as well.
  */
-function runKey(item: SceneSymbolExt): string {
-  const shape = symbolShape(item);
+function runKey(item: SceneSymbolExt, shape: string): string {
   return shape === 'circle' || hasSdf(shape) ? shape : `${shape}|${symbolSize(item)}|${strokeWidthOf(item)}`;
 }
 
@@ -357,26 +373,27 @@ function drawGradientSymbol(
   }
 }
 
-/** Floats per triangulated shape instance: centre, colour, angle. */
-const SHAPE_STRIDE = 7;
+/** Words per triangulated shape instance: centre, colour as unorm16x4, angle. */
+const SHAPE_WORDS = 5;
 
 /** Instance rows for the items of a run that carry the paint being drawn. */
 function instanceData(group: SceneSymbolExt[], stroke: boolean): { data: Float32Array; count: number } {
-  const out = instanceScratch(group.length * SHAPE_STRIDE);
+  const out = instanceScratch(group.length * SHAPE_WORDS);
+  const words = new Uint32Array(out.buffer, out.byteOffset, out.length);
   let count = 0;
   for (const item of group) {
     const paint = stroke ? item.stroke : item.fill;
     if (!paint || paint === 'transparent') {
       continue;
     }
-    const base = count * SHAPE_STRIDE;
+    const base = count * SHAPE_WORDS;
     out[base] = item.x || 0;
     out[base + 1] = item.y || 0;
-    Color.write(out, base + 2, paint, item.opacity, stroke ? item.strokeOpacity : item.fillOpacity);
-    out[base + 6] = itemTurn(item);
+    Color.writeUnorm16(words, base + 2, paint, item.opacity, stroke ? item.strokeOpacity : item.fillOpacity);
+    out[base + 4] = itemTurn(item);
     count++;
   }
-  return { data: out.subarray(0, count * SHAPE_STRIDE), count };
+  return { data: out.subarray(0, count * SHAPE_WORDS), count };
 }
 
 function getShapeGeometry(
@@ -414,34 +431,32 @@ function getShapeGeometry(
   return entry;
 }
 
-/** Floats per circle instance: centre, radius, fill, stroke, width. */
-const CIRCLE_STRIDE = 12;
-/** Floats per sdf instance: centre, side, fill, stroke, width, angle. */
-const SDF_STRIDE = 13;
+/** Words per circle instance: centre, radius, fill and stroke as unorm16x4, width. */
+const CIRCLE_WORDS = 8;
+/** Words per sdf instance: centre, side, fill, stroke, width, angle. */
+const SDF_WORDS = 9;
+
+/** The rows of the quad run being built, kept across frames for their room. */
+const quadRows = new InstanceRows();
 
 /**
- * Instance rows for the symbols drawn as one quad each: a circle, sized by its
+ * The instance row of a symbol drawn as one quad: a circle, sized by its
  * radius, or a shape with a distance function, sized by its side and turned.
  */
-function quadInstances(items: SceneSymbolExt[], circle: boolean): Float32Array {
-  const stride = circle ? CIRCLE_STRIDE : SDF_STRIDE;
-  const result = instanceScratch(items.length * stride);
-  for (let i = 0, len = items.length; i < len; i++) {
-    const item = items[i];
-    const { fill, stroke, strokeWidth = 1, opacity = 1, fillOpacity = 1, strokeOpacity = 1 } = item;
-    const base = i * stride;
-    const side = Math.sqrt(symbolSize(item));
-    result[base] = item.x || 0;
-    result[base + 1] = item.y || 0;
-    result[base + 2] = circle ? side / 2 : side;
-    Color.write(result, base + 3, fill, opacity, fillOpacity);
-    Color.write(result, base + 7, stroke, opacity, strokeOpacity);
-    result[base + 11] = stroke ? strokeWidth : 0;
-    if (!circle) {
-      result[base + 12] = itemTurn(item);
-    }
+function writeQuad(item: SceneSymbolExt, circle: boolean): void {
+  const { fill, stroke, strokeWidth = 1, opacity = 1, fillOpacity = 1, strokeOpacity = 1 } = item;
+  const base = quadRows.next(circle ? CIRCLE_WORDS : SDF_WORDS);
+  const { floats, words } = quadRows;
+  const side = Math.sqrt(symbolSize(item));
+  floats[base] = item.x || 0;
+  floats[base + 1] = item.y || 0;
+  floats[base + 2] = circle ? side / 2 : side;
+  Color.writeUnorm16(words, base + 3, fill, opacity, fillOpacity);
+  Color.writeUnorm16(words, base + 5, stroke, opacity, strokeOpacity);
+  floats[base + 7] = stroke ? strokeWidth : 0;
+  if (!circle) {
+    floats[base + 8] = itemTurn(item);
   }
-  return result;
 }
 
 export default { draw } satisfies MarkModule;
