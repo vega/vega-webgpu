@@ -320,6 +320,9 @@ export default class WebGPURenderer extends Renderer {
         throw new Error('[vega-webgpu] WebGPU is not supported in this environment.');
       }
       const adapter = await navigator.gpu.requestAdapter(adapterOptions());
+      if (this._device) {
+        return { device: this._device, ctx };
+      }
       if (!adapter) {
         throw new Error('[vega-webgpu] No suitable GPU adapter found.');
       }
@@ -329,6 +332,12 @@ export default class WebGPURenderer extends Renderer {
         // a device gets the 8192 default unless it asks for what the adapter has
         requiredLimits: { maxTextureDimension2D: adapter.limits.maxTextureDimension2D },
       });
+      if (this._device) {
+        if (device !== this._device) {
+          device.destroy();
+        }
+        return { device: this._device, ctx };
+      }
       this._gpuTimer = GpuTimer.create(device);
       this._device = device;
       this._applyTextureLimit(device.limits.maxTextureDimension2D);

@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { harnessUrl, waitForRender } from './drive.js';
 
 interface TestRenderer {
-  wgOptions?: { offscreen: boolean };
+  wgOptions?: { offscreen: boolean; renderLock: boolean };
   render(scene: unknown): unknown;
   renderAsync(scene: unknown): Promise<unknown>;
   frame(): unknown;
@@ -178,4 +178,112 @@ test('nothing draws after finalize until the renderer is initialized again', asy
   expect(out.again.same, 'vega keeps the renderer when it initializes it again').toBe(true);
   expect(out.again.devices, 'initialized again it asks for a device').toBe(1);
   expect(out.again.submits, 'and draws').toBeGreaterThan(0);
+});
+
+/**
+ * With renderLock off, two frames can enter _reinit() before the renderer has
+ * a device. The second frame to finish must reuse the installed device and
+ * destroy its own extra device rather than overwriting the first one and
+ * leaking both that device and its GpuTimer.
+ */
+test('two concurrent first frames do not leak a device or GpuTimer', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.goto(harnessUrl('spec', 'bar'));
+  await waitForRender(page);
+  const out = await page.evaluate(async () => {
+    const counts = { devices: 0, destroyed: 0, querySets: 0, querySetsDestroyed: 0 };
+    const origRequestDevice = GPUAdapter.prototype.requestDevice;
+    const origDestroy = GPUDevice.prototype.destroy;
+    const origCreateQuerySet = GPUDevice.prototype.createQuerySet;
+    const origDestroyQuerySet = GPUQuerySet.prototype.destroy;
+
+    let releaseBoth!: () => void;
+    const bothEntered = new Promise<void>(resolve => {
+      releaseBoth = resolve;
+    });
+
+    GPUAdapter.prototype.requestDevice = async function (...a: unknown[]) {
+      counts.devices++;
+      if (counts.devices <= 2) {
+        if (counts.devices === 2) {
+          releaseBoth();
+        } else {
+          await bothEntered;
+        }
+      }
+      const dev = await origRequestDevice.apply(this, a as never);
+      return dev;
+    };
+    GPUDevice.prototype.destroy = function () {
+      counts.destroyed++;
+      return origDestroy.call(this);
+    };
+    GPUDevice.prototype.createQuerySet = function (d: GPUQuerySetDescriptor) {
+      counts.querySets++;
+      return origCreateQuerySet.call(this, d);
+    };
+    GPUQuerySet.prototype.destroy = function () {
+      counts.querySetsDestroyed++;
+      return origDestroyQuerySet.call(this);
+    };
+
+    const w = window as unknown as {
+      vega: {
+        View: new (runtime: unknown, options: unknown) => TestView;
+        parse(spec: unknown): unknown;
+      };
+    };
+
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    const view = new w.vega.View(w.vega.parse({ width: 100, height: 100, marks: [] }), {
+      renderer: 'webgpu',
+      container: el,
+      hover: false,
+    });
+    const r = view._renderer;
+    if (r.wgOptions) {
+      r.wgOptions.offscreen = true;
+      r.wgOptions.renderLock = false;
+    }
+
+    const scene = view.scenegraph().root;
+    await Promise.all([r.renderAsync(scene), r.renderAsync(scene)]);
+
+    const beforeFinalize = {
+      devices: counts.devices,
+      destroyed: counts.destroyed,
+      querySets: counts.querySets,
+      querySetsDestroyed: counts.querySetsDestroyed,
+      hasDevice: r.device() !== null,
+    };
+
+    r.finalize();
+    view.finalize();
+
+    const afterFinalize = {
+      devices: counts.devices,
+      destroyed: counts.destroyed,
+      querySets: counts.querySets,
+      querySetsDestroyed: counts.querySetsDestroyed,
+      hasDevice: r.device() !== null,
+    };
+
+    GPUAdapter.prototype.requestDevice = origRequestDevice;
+    GPUDevice.prototype.destroy = origDestroy;
+    GPUDevice.prototype.createQuerySet = origCreateQuerySet;
+    GPUQuerySet.prototype.destroy = origDestroyQuerySet;
+
+    return { beforeFinalize, afterFinalize };
+  });
+  console.log(JSON.stringify(out));
+  expect(out.beforeFinalize.devices, 'both concurrent first frames asked for a device').toBe(2);
+  expect(out.beforeFinalize.destroyed, 'the extra device was destroyed immediately').toBe(1);
+  expect(out.beforeFinalize.querySets, 'at most one GpuTimer querySet was created').toBeLessThanOrEqual(1);
+  expect(out.beforeFinalize.hasDevice, 'the renderer kept one active device').toBe(true);
+  expect(out.afterFinalize.destroyed, 'finalize destroyed the remaining device').toBe(2);
+  expect(out.afterFinalize.querySetsDestroyed, 'every created querySet was destroyed').toBe(
+    out.afterFinalize.querySets,
+  );
+  expect(out.afterFinalize.hasDevice, 'no device remains after finalize').toBe(false);
 });
