@@ -4,6 +4,10 @@ updates:
     directory: '/'
     schedule:
       interval: quarterly
+    # a release gets a week before it is proposed, a broken or hijacked one is
+    # usually pulled by then
+    cooldown:
+      default-days: 7
     ignore:
       # typescript-eslint supports TypeScript up to 6.0
       - dependency-name: typescript
@@ -24,3 +28,5 @@ updates:
     directory: '/'
     schedule:
       interval: quarterly
+    cooldown:
+      default-days: 7
