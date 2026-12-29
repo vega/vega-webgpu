@@ -260,8 +260,12 @@ export function upright(item: SceneTextItem): SceneTextItem {
 /**
  * Draws the label with vega-scenegraph's own canvas text mark, so the pixels
  * match the canvas renderer exactly, with its top-left at (originX, originY).
+ *
+ * Where on the canvas it draws changes the pixels. Canvas places glyphs through
+ * a float32 matrix, so the same label drawn further from the origin can land a
+ * glyph in another subpixel bucket and come out dozens of levels different.
  */
-export function drawGlyph(
+export function drawLabel(
   c2d: CanvasRenderingContext2D,
   dpi: number,
   raster: SceneTextItem,
@@ -271,38 +275,21 @@ export function drawGlyph(
 ): void {
   const [ax, ay] = textAnchor(raster);
   c2d.setTransform(dpi, 0, 0, dpi, originX + m.anchorTexX - dpi * ax, originY + m.anchorTexY - dpi * ay);
-  // the blend is the composite's, and vega would set it on the atlas context
+  // the blend is the composite's, and vega would set it on this context
   textMark.draw(c2d, { items: [{ ...raster, opacity: 1, blend: undefined }] }, null);
 }
 
 /**
- * A label too large for the atlas, rasterized into a texture of its own.
+ * A label too large for the atlas, in a texture of its own, uploaded from the
+ * top-left of `source` where LabelCanvases drew it.
  *
  * Premultiplied, for the same reason as the image mark: converting a glyph's
  * antialiased edge to straight alpha turns its transparent side black and
  * filtering then darkens the edge. The shader divides the alpha back out.
  */
-export function rasterizeText(
-  device: GPUDevice,
-  canvas: HTMLCanvasElement,
-  c2d: CanvasRenderingContext2D,
-  dpi: number,
-  raster: SceneTextItem,
-  m: GlyphMetrics,
-): GPUTexture {
-  // Grow-only. Resizing a canvas recreates its backing store, which invalidates
-  // the external image reference the GPU copy takes (an OperationError on Linux
-  // Dawn). The glyph is drawn at the top-left and only that region is copied.
-  if (canvas.width < m.physWidth || canvas.height < m.physHeight) {
-    canvas.width = Math.max(canvas.width, m.physWidth);
-    canvas.height = Math.max(canvas.height, m.physHeight);
-  }
-  c2d.setTransform(1, 0, 0, 1, 0, 0);
-  c2d.clearRect(0, 0, canvas.width, canvas.height);
-  drawGlyph(c2d, dpi, raster, m, 0, 0);
-
+export function labelTexture(device: GPUDevice, source: HTMLCanvasElement, m: GlyphMetrics): GPUTexture {
   const texture = imageTexture(device, 'Text Texture', m.physWidth, m.physHeight);
-  uploadImage(device, canvas, texture, m.physWidth, m.physHeight);
+  uploadImage(device, source, texture, m.physWidth, m.physHeight);
 
   return texture;
 }

@@ -4,12 +4,13 @@ import type { SceneTextItem } from '../types/scene.js';
 import { BufferManager } from '../util/bufferManager.js';
 import { VertexBufferManager } from '../util/vertexManager.js';
 import { TextAtlas, type GlyphSlot } from '../util/textAtlas.js';
+import { LabelCanvases } from '../util/labelCanvases.js';
 import {
   NO_TURN,
-  drawGlyph,
+  drawLabel,
   driftShift,
   glyphMetrics,
-  rasterizeText,
+  labelTexture,
   textAnchor,
   type Drift,
   textCacheKey,
@@ -30,11 +31,10 @@ const LABEL_LAYOUT: GPUVertexFormat[] = ['float32x4', 'float32x4', 'float32x4', 
 const LABEL_STRIDE = 13;
 
 /**
- * Upload time above which a mark stops rasterizing the rotation into its
- * labels. A rotated label costs roughly 0.15 ms, all of it inside the atlas
- * upload rather than at the call that asked for it, so the choice is made for a
- * whole draw from what the last one cost. Half a frame of crisp labels and half
- * of turned ones would be worse than either.
+ * Time spent rasterizing and uploading labels above which a mark stops
+ * rasterizing the rotation into them. A rotated label costs roughly 0.15 ms, so
+ * the choice is made for a whole draw from what the last one cost. Half a frame
+ * of crisp labels and half of turned ones would be worse than either.
  */
 const UPLOAD_BUDGET_MS = 2.5;
 
@@ -46,9 +46,14 @@ interface TextResources {
   atlas: TextAtlas;
   /** Whether a rotated label is still worth rasterizing at its angle. */
   exact: boolean;
-  /** Scratch for a label too large to pack. */
-  scratch: HTMLCanvasElement;
-  scratchCtx: CanvasRenderingContext2D;
+  /**
+   * Time this draw has spent rasterizing labels into the atlas. Counted with
+   * the upload, since a label copied in from its canvas is rasterized at the
+   * copy, where timing the upload alone never sees it.
+   */
+  rasterMs: number;
+  /** Where a label is rasterized before it is copied into the atlas or a texture of its own. */
+  labels: LabelCanvases;
 }
 
 function getResources(device: GPUDevice, ctx: GPUVegaCanvasContext, vb: Bounds): TextResources {
@@ -58,16 +63,14 @@ function getResources(device: GPUDevice, ctx: GPUVegaCanvasContext, vb: Bounds):
     // a blend is baked into the pipeline state, so each mode needs its own
     const pipelineFor = blendPipelines(ctx, device, `${drawName}`, drawName, vertexManager);
     const atlas = new TextAtlas(device, texture => ctx._renderer.deferDestroy(texture));
-    const scratch = document.createElement('canvas');
-    const scratchCtx = scratch.getContext('2d') as CanvasRenderingContext2D;
     return {
       device,
       bufferManager,
       pipelineFor,
       atlas,
       exact: true,
-      scratch,
-      scratchCtx,
+      rasterMs: 0,
+      labels: new LabelCanvases(),
     };
   });
 }
@@ -126,7 +129,10 @@ function labelOf(
     return held;
   }
   const metrics = glyphMetrics(ctx, raster, vb, turn);
-  const key = metrics ? `${style}|${dpi}|${metrics.anchorTexX}|${metrics.anchorTexY}` : '';
+  // A turned raster is drawn straight into its cell, see getSlot, so an upright
+  // label must never pick one up as its own.
+  const turned = turn === NO_TURN ? '' : '|turned';
+  const key = metrics ? `${style}|${dpi}|${metrics.anchorTexX}|${metrics.anchorTexY}${turned}` : '';
   const label: HeldLabel = {
     style,
     x: raster.x,
@@ -167,7 +173,17 @@ function getSlot(
   if (!slot) {
     return null;
   }
-  drawGlyph(res.atlas.context, dpi, raster, metrics, slot.x, slot.y);
+  const t0 = performance.now();
+  if (turn === NO_TURN) {
+    res.atlas.put(slot, res.labels.draw(dpi, raster, metrics));
+  } else {
+    // A turned quad only shows while a drag is on, and the settling frame
+    // redraws its label rasterized at the angle, so where it was drawn never
+    // reaches a picture at rest. A drag redraws every label, and copying each
+    // would cost it several times what drawing does.
+    drawLabel(res.atlas.context, dpi, raster, metrics, slot.x, slot.y);
+  }
+  res.rasterMs += performance.now() - t0;
   return slot;
 }
 
@@ -240,6 +256,7 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
   const allowed = ctx._renderer.wgOptions.exactRotatedText !== false;
   const exact = allowed && (settling || res.exact);
   let deferred = false;
+  res.rasterMs = 0;
   res.atlas.begin();
   // Atlas coordinates are filled in from the slots once the batch closes: the
   // room made for a label that does not fit moves every slot.
@@ -282,7 +299,7 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
     if (!metrics) {
       continue;
     }
-    const texture = rasterizeText(device, res.scratch, res.scratchCtx, dpi, raster, metrics);
+    const texture = labelTexture(device, res.labels.draw(dpi, raster, metrics), metrics);
     ctx._renderer.deferDestroy(texture);
     const [x1, y1, x2, y2] = labelRect(vb, dpi, item, metrics, driftShift(ctx, item, vb, spun ? turn : NO_TURN, drift));
     const [cos, sin] = spun ? turn : NO_TURN;
@@ -296,9 +313,10 @@ function draw(device: GPUDevice, ctx: GPUVegaCanvasContext, scene: GPUVegaScene,
 
   const t0 = performance.now();
   res.atlas.flush();
-  // Growing uploads every label in the atlas, which the next draw will not.
-  // A repack at the largest size can come every frame, so that one counts.
-  if (!settling && !res.atlas.grew && performance.now() - t0 > UPLOAD_BUDGET_MS) {
+  // A draw that grew the atlas rasterized and uploads every label in it, which
+  // the next draw will not. A repack at the largest size can come every frame,
+  // so that one counts.
+  if (!settling && !res.atlas.grew && res.rasterMs + performance.now() - t0 > UPLOAD_BUDGET_MS) {
     res.exact = false;
   }
   if (deferred) {

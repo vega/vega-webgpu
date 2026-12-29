@@ -149,6 +149,19 @@ export class TextAtlas {
     return slot;
   }
 
+  /**
+   * Copies a label into its slot from the top-left of `source`, where
+   * LabelCanvases drew it. Pixel for pixel: a label drawn straight into the
+   * atlas leaves its transform and alpha behind, so both go back first, and the
+   * slot is fresh space, so drawing over it is a plain copy.
+   */
+  put(slot: GlyphSlot, source: HTMLCanvasElement): void {
+    const { x, y, physWidth: w, physHeight: h } = slot;
+    this._c2d.setTransform(1, 0, 0, 1, 0, 0);
+    this._c2d.globalAlpha = 1;
+    this._c2d.drawImage(source, 0, 0, w, h, x, y, w, h);
+  }
+
   /** Uploads whatever was drawn since the last flush. */
   flush(): void {
     const dirty = this._dirty;
