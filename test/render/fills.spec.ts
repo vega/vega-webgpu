@@ -153,3 +153,28 @@ for (const [query, what] of [
     expect(errors, errors.join('\n')).toEqual([]);
   });
 }
+
+test('the layers of a stacked area take strips of a page, so the frame fills no page twice', async ({ page }) => {
+  test.setTimeout(180_000);
+  const errors = collectPageErrors(page, { withConsole: true });
+  await page.goto(harnessUrl('spec', 'jobs'));
+  await waitForRender(page, 90_000);
+  await page.evaluate(() => {
+    const w = window as unknown as Harness & { view: { _renderer: Harness['renderer'] } };
+    w.renderer = w.view._renderer;
+  });
+  await watch(page);
+
+  // Every layer is a thin band across the frame. Their boxes come to far more
+  // than eight pages, the strips they are cut into fit in fewer.
+  const fresh = await redraw(page, true);
+  expect(fresh.passes, 'a frame with nothing held has to fill its pages').toBeGreaterThan(0);
+  expect(fresh.passes, 'the frame filled a page a second time').toBeLessThanOrEqual(8);
+
+  const still = await redraw(page);
+  expect(still.passes, 'the same strips were drawn into the atlas again').toBe(0);
+  expect(still.frame, 'a frame that reused its strips is not the one that filled them').toBe(fresh.frame);
+
+  expect(still.errors, 'the device reported an error').toEqual([]);
+  expect(errors, errors.join('\n')).toEqual([]);
+});

@@ -11,8 +11,24 @@ import { groupLayout } from './webgpu.js';
 const EDGE_STRIDE = 8;
 /** Floats per cover instance: the box, where it starts on the canvas and on the page, the colour, and whether it is turned. */
 export const COVER_STRIDE = 13;
-/** Floats a placement is told apart by: scale, shift, box and whether it is turned. */
-const RECORD_STRIDE = 9;
+/** Floats a placement is told apart by: scale, shift, box, whether it is turned, and which strip it is. */
+const RECORD_STRIDE = 10;
+/** Numbers kept per box an `add` gave out: the fields of `placed`. */
+const BOX_STRIDE = 9;
+
+/**
+ * Rows of the page a strip of a long item spans. One of the shelf heights, so
+ * a full strip packs without a gap below it.
+ */
+const STRIP = 27;
+/**
+ * How far past its rows an edge still counts for a strip. More than the
+ * coverage pass moves an end when it snaps it to a row, and than a 32 bit
+ * float is off by on a page.
+ */
+const STRIP_MARGIN = 1 / 64;
+/** An item is cut into strips only where they come to at most this share of its box. */
+const STRIP_SHARE = 0.5;
 
 /** A page is at least this many texels a side, and never smaller than the canvas. */
 const MIN_PAGE = 1024;
@@ -58,6 +74,160 @@ function reserve(run: EdgeRun, floats: number): void {
 
 /** Where Page.fit put the last box. */
 const fitted = { x: 0, y: 0 };
+
+/**
+ * A long item cut across the page rows into strips, each as wide as its own
+ * edges reach. A thin diagonal band, like the layers of a stacked area, then
+ * takes the area it covers on the page rather than the box around all of it.
+ */
+interface StripLayout {
+  /** The corner of the item's box, in device pixels from the pixel its offset is in. */
+  left: number;
+  top: number;
+  /** Per strip: where it starts and ends along the rows, and across them, from that corner. */
+  spans: Int32Array;
+  /** Where each strip's edges start in `subset`, and one past the last. */
+  starts: Uint32Array;
+  /** The edges of every strip in turn, as where each starts in the shape's edges. */
+  subset: Uint32Array;
+}
+
+interface CachedStrips {
+  sx: number;
+  sy: number;
+  fx: number;
+  fy: number;
+  turned: boolean;
+  layout: StripLayout | null;
+}
+
+/** The strips a shape was cut into last, kept as long as its edges are. */
+const stripCache = new WeakMap<Float64Array, CachedStrips>();
+
+/**
+ * The strips of a shape at this scale and offset, or null where it is not
+ * worth cutting. Only the offset within a pixel changes them, so a shape that
+ * moves by whole pixels keeps its strips.
+ */
+function stripsOf(
+  shape: FillShape,
+  sx: number,
+  sy: number,
+  ox: number,
+  oy: number,
+  turned: boolean,
+): StripLayout | null {
+  const fx = ox - Math.floor(ox);
+  const fy = oy - Math.floor(oy);
+  const cached = stripCache.get(shape.edges);
+  if (
+    cached &&
+    cached.sx === sx &&
+    cached.sy === sy &&
+    cached.fx === fx &&
+    cached.fy === fy &&
+    cached.turned === turned
+  ) {
+    return cached.layout;
+  }
+  const layout = cutStrips(shape, sx, sy, fx, fy, turned);
+  stripCache.set(shape.edges, { sx, sy, fx, fy, turned, layout });
+  return layout;
+}
+
+/**
+ * Cuts a shape across the rows it takes on the page, every STRIP rows. A
+ * strip holds the edges that reach its rows, and spans across as far as they
+ * do there: left of them the winding of a closed contour sums to nothing, and
+ * right of them nothing is left to add, so every pixel of the box outside the
+ * strips is one the fill does not cover.
+ */
+function cutStrips(
+  shape: FillShape,
+  sx: number,
+  sy: number,
+  fx: number,
+  fy: number,
+  turned: boolean,
+): StripLayout | null {
+  const { edges, bounds } = shape;
+  const left = Math.floor(bounds[0] * sx + fx);
+  const top = Math.floor(bounds[1] * sy + fy);
+  const width = Math.ceil(bounds[2] * sx + fx) - left;
+  const height = Math.ceil(bounds[3] * sy + fy) - top;
+  const length = turned ? width : height;
+  const breadth = turned ? height : width;
+  const count = Math.ceil(length / STRIP);
+  if (!(count >= 3 && breadth > 0)) {
+    return null;
+  }
+  const low = new Float64Array(count).fill(Infinity);
+  const high = new Float64Array(count).fill(-Infinity);
+  const lists: number[][] = Array.from({ length: count }, () => []);
+  for (let i = 0; i < edges.length; i += 4) {
+    const ax = edges[i] * sx + fx - left;
+    const ay = edges[i + 1] * sy + fy - top;
+    const bx = edges[i + 2] * sx + fx - left;
+    const by = edges[i + 3] * sy + fy - top;
+    const ua = turned ? ax : ay;
+    const va = turned ? ay : ax;
+    const ub = turned ? bx : by;
+    const vb = turned ? by : bx;
+    if (!Number.isFinite(ua + va + ub + vb)) {
+      return null;
+    }
+    const k0 = Math.max(0, Math.floor((Math.min(ua, ub) - STRIP_MARGIN) / STRIP));
+    const k1 = Math.min(count - 1, Math.floor((Math.max(ua, ub) + STRIP_MARGIN) / STRIP));
+    for (let k = k0; k <= k1; k++) {
+      let v0 = va;
+      let v1 = vb;
+      if (ua !== ub) {
+        const p = (k * STRIP - STRIP_MARGIN - ua) / (ub - ua);
+        const q = ((k + 1) * STRIP + STRIP_MARGIN - ua) / (ub - ua);
+        const from = Math.max(0, Math.min(p, q));
+        const to = Math.min(1, Math.max(p, q));
+        if (from > to) {
+          continue;
+        }
+        v0 = va + (vb - va) * from;
+        v1 = va + (vb - va) * to;
+      }
+      low[k] = Math.min(low[k], v0, v1);
+      high[k] = Math.max(high[k], v0, v1);
+      lists[k].push(i);
+    }
+  }
+  const spans: number[] = [];
+  const kept: number[][] = [];
+  let area = 0;
+  for (let k = 0; k < count; k++) {
+    if (lists[k].length === 0) {
+      continue;
+    }
+    const e0 = Math.max(0, Math.floor(low[k] - STRIP_MARGIN));
+    const e1 = Math.min(breadth, Math.ceil(high[k] + STRIP_MARGIN));
+    if (e1 <= e0) {
+      continue;
+    }
+    const s0 = k * STRIP;
+    const s1 = Math.min(length, s0 + STRIP);
+    area += (s1 - s0) * (e1 - e0);
+    spans.push(s0, s1, e0, e1);
+    kept.push(lists[k]);
+  }
+  if (area > STRIP_SHARE * length * breadth) {
+    return null;
+  }
+  const starts = new Uint32Array(kept.length + 1);
+  for (let k = 0; k < kept.length; k++) {
+    starts[k + 1] = starts[k] + kept[k].length;
+  }
+  const subset = new Uint32Array(starts[kept.length]);
+  for (let k = 0; k < kept.length; k++) {
+    subset.set(kept[k], starts[k]);
+  }
+  return { left, top, spans: Int32Array.from(spans), starts, subset };
+}
 
 /**
  * One texture of the atlas, the rows items are packed into, and the edges the
@@ -217,6 +387,9 @@ export class FillAtlas {
    */
   readonly placed = { batch: 0, page: 0, x: 0, y: 0, w: 0, h: 0, pageX: 0, pageY: 0, turned: false };
 
+  /** Every box the last `add` gave out, BOX_STRIDE numbers each, for `select`. */
+  private readonly boxes: number[] = [];
+  private boxCount = 0;
   private readonly pages: Page[] = [];
   private readonly later = new Map<number, EdgeRun>();
   private readonly vertexManager = new VertexBufferManager([], ['float32x4', 'float32x4']);
@@ -279,13 +452,27 @@ export class FillAtlas {
   /**
    * Gives a shape a box on a page and its edges to the pass that fills it.
    * `dx`, `dy` is where the item sits in its group and `originX`, `originY`
-   * where the canvas origin is in the group's coordinates. False when nothing
-   * of it is inside the clip, and `placed` says where it went otherwise.
+   * where the canvas origin is in the group's coordinates. Comes back with how
+   * many boxes it took, none when nothing of it is inside the clip, and
+   * `placed` says where the last one went.
+   *
+   * With `split` a long item may take a strip of boxes, see StripLayout, and
+   * `select` picks each in turn. A caller that has room for one cover per item
+   * leaves it out.
    */
-  add(shape: FillShape, dx: number, dy: number, originX: number, originY: number, clip: ClipRect | undefined): boolean {
+  add(
+    shape: FillShape,
+    dx: number,
+    dy: number,
+    originX: number,
+    originY: number,
+    clip: ClipRect | undefined,
+    split = false,
+  ): number {
+    this.boxCount = 0;
     const { edges, bounds } = shape;
     if (edges.length === 0) {
-      return false;
+      return 0;
     }
     const sx = this.scaleX;
     const sy = this.scaleY;
@@ -306,7 +493,7 @@ export class FillAtlas {
       }
       const box = this.clipBox;
       if (!box) {
-        return false;
+        return 0;
       }
       cl = box[0];
       ct = box[1];
@@ -319,14 +506,75 @@ export class FillAtlas {
     const h = Math.min(bottom, cb) - y;
     // also where a bound is not a number
     if (!(w > 0 && h > 0)) {
-      return false;
+      return 0;
     }
     const cut = x > left || y > top || x + w < right || y + h < bottom;
 
     // Turned, the box lies on the page with its width down the rows. A page is
     // as wide and as high as the canvas at least, which a box turned on a
     // canvas that is not square can be too long for, and then it stays upright.
-    const turned = shape.turned && h <= this.width && w <= this.height;
+    // A strip is short enough to turn on any page.
+    const turned = shape.turned && h <= this.width;
+    const layout = split ? stripsOf(shape, sx, sy, ox, oy, turned) : null;
+    if (!layout) {
+      this.put(edges, x, y, w, h, ox, oy, turned && w <= this.height, -1, cut, null, 0, 0);
+      return 1;
+    }
+    // where the layout's corner is on the canvas, counted the way the layout counts it
+    const baseX = layout.left + Math.floor(ox);
+    const baseY = layout.top + Math.floor(oy);
+    const { spans, starts, subset } = layout;
+    for (let k = 0; k + 1 < starts.length; k++) {
+      const s0 = spans[k * 4];
+      const s1 = spans[k * 4 + 1];
+      const e0 = spans[k * 4 + 2];
+      const e1 = spans[k * 4 + 3];
+      const x0 = Math.max(x, baseX + (turned ? s0 : e0));
+      const y0 = Math.max(y, baseY + (turned ? e0 : s0));
+      const x1 = Math.min(x + w, baseX + (turned ? s1 : e1));
+      const y1 = Math.min(y + h, baseY + (turned ? e1 : s1));
+      if (x1 > x0 && y1 > y0) {
+        this.put(edges, x0, y0, x1 - x0, y1 - y0, ox, oy, turned, k, true, subset, starts[k], starts[k + 1]);
+      }
+    }
+    return this.boxCount;
+  }
+
+  /** Makes box `index` of the last `add` the one `placed` and `writeCover` speak of. */
+  select(index: number): void {
+    const boxes = this.boxes;
+    const at = index * BOX_STRIDE;
+    const placed = this.placed;
+    placed.batch = boxes[at];
+    placed.page = boxes[at + 1];
+    placed.x = boxes[at + 2];
+    placed.y = boxes[at + 3];
+    placed.w = boxes[at + 4];
+    placed.h = boxes[at + 5];
+    placed.pageX = boxes[at + 6];
+    placed.pageY = boxes[at + 7];
+    placed.turned = boxes[at + 8] === 1;
+  }
+
+  /**
+   * Places one box of an item, the box `x`, `y`, `w`, `h` on the canvas, and
+   * writes its edges, or those of `subset` from `from` to `to`, to its pass.
+   */
+  private put(
+    edges: Float64Array,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    ox: number,
+    oy: number,
+    turned: boolean,
+    strip: number,
+    cut: boolean,
+    subset: Uint32Array | null,
+    from: number,
+    to: number,
+  ): void {
     const across = turned ? h : w;
     const down = turned ? w : h;
     const at = this.place(across, down);
@@ -340,10 +588,21 @@ export class FillAtlas {
     placed.pageX = at.x;
     placed.pageY = at.y;
     placed.turned = turned;
+    const boxes = this.boxes;
+    const b = this.boxCount++ * BOX_STRIDE;
+    boxes[b] = this.batch;
+    boxes[b + 1] = this.current;
+    boxes[b + 2] = x;
+    boxes[b + 3] = y;
+    boxes[b + 4] = w;
+    boxes[b + 5] = h;
+    boxes[b + 6] = at.x;
+    boxes[b + 7] = at.y;
+    boxes[b + 8] = turned ? 1 : 0;
 
     const values = this.values;
-    values[0] = sx;
-    values[1] = sy;
+    values[0] = this.scaleX;
+    values[1] = this.scaleY;
     values[2] = ox - x;
     values[3] = oy - y;
     values[4] = at.x;
@@ -351,21 +610,21 @@ export class FillAtlas {
     values[6] = at.x + across;
     values[7] = at.y + down;
     values[8] = turned ? 1 : 0;
+    values[9] = strip;
 
     if (this.batch > 0) {
-      writeEdges(this.laterRun(), edges, values, cut, turned);
-      return true;
+      writeEdges(this.laterRun(), edges, values, cut, turned, subset, from, to);
+      return;
     }
     const page = this.pages[this.current];
     if (!page.reuse(edges, values)) {
       const start = page.length;
-      writeEdges(page, edges, values, cut, turned);
+      writeEdges(page, edges, values, cut, turned, subset, from, to);
       page.record(edges, values, start);
     }
-    return true;
   }
 
-  /** Writes the cover instance for the item `add` just placed. */
+  /** Writes the cover instance for the box `placed` speaks of. */
   writeCover(out: Float32Array, offset: number, colour: RGBA): void {
     const { x, y, w, h, pageX, pageY, turned } = this.placed;
     out[offset] = x / this.scaleX;
@@ -612,13 +871,24 @@ export class FillAtlas {
  * it is written, because a zoomed map has coordinates a 32 bit float no longer
  * places to a fraction of a pixel.
  */
-function writeEdges(run: EdgeRun, edges: Float64Array, values: readonly number[], cut: boolean, turned: boolean): void {
+function writeEdges(
+  run: EdgeRun,
+  edges: Float64Array,
+  values: readonly number[],
+  cut: boolean,
+  turned: boolean,
+  subset: Uint32Array | null,
+  from: number,
+  to: number,
+): void {
   const [sx, sy, tx, ty, l, t, r, b] = values;
+  const count = subset ? to - from : edges.length / 4;
   // an edge cut to the box can come back as three
-  reserve(run, (edges.length / 4) * EDGE_STRIDE * (cut ? 3 : 1));
+  reserve(run, count * EDGE_STRIDE * (cut ? 3 : 1));
   const out = run.edges;
   let o = run.length;
-  for (let i = 0; i < edges.length; i += 4) {
+  for (let n = 0; n < count; n++) {
+    const i = subset ? subset[from + n] : n * 4;
     const ax = edges[i] * sx + tx;
     const ay = edges[i + 1] * sy + ty;
     const bx = edges[i + 2] * sx + tx;

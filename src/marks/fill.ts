@@ -47,7 +47,7 @@ export function enqueueFills(
   const { ctx, device } = target;
   const atlas = ctx._renderer.fillAtlas(device);
   const placed = atlas.placed;
-  const rows = instanceScratch(fills.length * COVER_STRIDE);
+  let rows = instanceScratch(fills.length * COVER_STRIDE);
   let count = 0;
   let batch = 0;
   let page = 0;
@@ -61,16 +61,25 @@ export function enqueueFills(
     count = 0;
   };
   for (const fill of fills) {
-    if (!atlas.add(fill.shape, fill.x, fill.y, origin[0], origin[1], ctx._clip)) {
-      continue;
+    const boxes = atlas.add(fill.shape, fill.x, fill.y, origin[0], origin[1], ctx._clip, true);
+    for (let j = 0; j < boxes; j++) {
+      if (boxes > 1) {
+        atlas.select(j);
+      }
+      if (placed.batch !== batch || placed.page !== page) {
+        flush();
+        batch = placed.batch;
+        page = placed.page;
+      }
+      if ((count + 1) * COVER_STRIDE > rows.length) {
+        // an item cut into strips takes a cover for each
+        const grown = instanceScratch(rows.length * 2);
+        grown.set(rows.subarray(0, count * COVER_STRIDE));
+        rows = grown;
+      }
+      atlas.writeCover(rows, count * COVER_STRIDE, fill.colour);
+      count++;
     }
-    if (placed.batch !== batch || placed.page !== page) {
-      flush();
-      batch = placed.batch;
-      page = placed.page;
-    }
-    atlas.writeCover(rows, count * COVER_STRIDE, fill.colour);
-    count++;
   }
   flush();
 }
