@@ -112,7 +112,7 @@
     "http-server": "^14.1.1",
     "husky": "^9.1.7",
     "lint-staged": "^17.6.2",
-    "pixelmatch": "^7.2.0",
+    "pixelmatch": "^8.0.0",
     "pngjs": "^7.0.0",
     "prettier": "^3.9.5",
     "rollup": "^4.62.2",
